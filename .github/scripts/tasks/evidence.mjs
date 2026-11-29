@@ -40,6 +40,10 @@ export function reviewEvidence({ pr, run, job, proof, files, platform, policy, s
   };
 }
 
+export function reviewReusable(review, inputs, evidenceKey) {
+  return Boolean(review && review.inputs === inputs && (review.status !== 'incomplete' || review.key === evidenceKey));
+}
+
 export function currentRevision(task, pr) {
   return pr?.state === 'open' && !pr.draft && pr.head.sha === task.head_sha &&
     pr.base.repo.full_name === task.repo && pr.base.ref === task.default_branch &&

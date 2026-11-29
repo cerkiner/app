@@ -4,10 +4,10 @@ import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { currentRevision, failedBehaviorStep, normalizeFailureLog, reviewEvidence } from './evidence.mjs';
+import { currentRevision, failedBehaviorStep, normalizeFailureLog, reviewEvidence, reviewReusable } from './evidence.mjs';
 import { sha256 } from './lib.mjs';
 import { repairBudget } from './state.mjs';
-import { publicationState, pushArguments } from './tasks.mjs';
+import { publicationState, pushArguments, recoverablePublication } from './tasks.mjs';
 import { captureCandidate, readCandidate, regressionChecks, regressionExecuted, requiredChecks, restoreCandidate, verificationValid } from './verification.mjs';
 
 const head = 'a'.repeat(40);
@@ -234,4 +234,24 @@ test('an expired setup blocker permits a manual replacement only', () => {
   assert.equal(repairBudget(state, { head, evidence: 'same', resetId: 'manual-124' }).allowed, true);
   assert.equal(repairBudget([{ ...state[0], repair_verification: { run_id: 122, blocked_at: '2000-01-01T00:00:00Z' } }],
     { head, evidence: 'same', resetId: 'manual-124' }).allowed, false);
+});
+
+test('incomplete reviews pause until evidence changes for the same revision', () => {
+  const prior = { inputs: 'same revision', status: 'incomplete', key: 'first run' };
+  assert.equal(reviewReusable(prior, 'same revision', 'first run'), true);
+  assert.equal(reviewReusable(prior, 'same revision', 'new evidence'), false);
+  assert.equal(reviewReusable(prior, 'different revision', 'first run'), false);
+  assert.equal(reviewReusable({ ...prior, status: 'complete' }, 'same revision', 'rerun'), true);
+});
+
+test('interrupted publication recovers only its recorded commit and verified tree', () => {
+  const published = { status: 'publishing', output_sha: head,
+    publication: { title: 'Verified update', description: 'Evidence', tree: base } };
+  const branch = { commit: { sha: head, commit: { tree: { sha: base } } } };
+  assert.equal(recoverablePublication(published, branch), true);
+  assert.equal(recoverablePublication({ ...published, status: 'complete' }, branch), false);
+  assert.equal(recoverablePublication({ ...published, output_sha: base }, branch), false);
+  assert.equal(recoverablePublication({ ...published, publication: { ...published.publication, tree: head } }, branch), false);
+  assert.equal(recoverablePublication({ ...published, publication: null }, branch), false);
+  assert.equal(recoverablePublication(published, undefined), false);
 });

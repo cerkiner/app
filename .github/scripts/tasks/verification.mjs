@@ -215,9 +215,11 @@ async function main() {
   const candidate = readCandidate(path.join(WORK, 'candidate.json'), digest);
   const repo = repository(process.env.GITHUB_REPOSITORY);
   if (candidate.task.repo !== repo) throw new Error('Candidate belongs to another repository');
-  command('git', ['fetch', '--no-tags', '--depth=1', 'https://github.com/' + repo + '.git', candidate.task.head_sha], {
-    cwd: ROOT, env: cleanEnvironment(), timeout: 120000,
-  });
+  if (candidate.task.head_sha !== process.env.GITHUB_SHA) {
+    command('git', ['fetch', '--no-tags', '--depth=1', 'https://github.com/' + repo + '.git', candidate.task.head_sha], {
+      cwd: ROOT, env: cleanEnvironment(), timeout: 120000,
+    });
+  }
   const workspace = path.join(WORK, 'verify-workspace');
   const git = restoreCandidate(candidate, { workspace });
   const checks = runChecks(candidate, workspace, git);

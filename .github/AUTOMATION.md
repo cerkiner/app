@@ -34,6 +34,8 @@ The pinned CLI runs in a fresh workspace with no access to host Git metadata, wo
 ## Manual recovery and measurement
 
 - Use the native PR run’s **Re-run jobs** for required validation. If the base branch has advanced, use **Update branch** to trigger new native validation. A diagnostic workflow dispatch does not substitute for the native PR check.
+- When a verified branch exists and PR creation was interrupted, dispatch the originating issue or deployment task. It can recover the branch when its commit and tree match the trusted publication record.
+- Fork PRs receive native validation. After it passes, a maintainer dispatches the independent review for the exact revision.
 - For a manual review, dispatch **PR review and repair** with `task=review`, `pr_number`, the current `expected_head_sha`, and its native `checks_run_id`. The worker can look up the exact native run when the run ID is omitted.
 - For CI repair, use `task=ci-repair` with `pr_number`, `expected_head_sha` and the failed native `checks_run_id`. For review repair, use `task=review-repair` with the PR, exact revision, and the numeric run ID of the current review as `review_id`. Use `reset_repair_budget=true` for an authorized additional attempt on new evidence.
 - For deployment investigation, supply `failed_release_run_id`, `release_attempt`, and `build_run_id`. Investigation cannot rerun a deployment. Leave `login_retry_count` at zero and `budget_reset_run_id` blank for normal requests.

@@ -7,7 +7,7 @@ import { BOT, ROOT, WORK, ARTIFACTS, CI_WORKFLOW, TASK_WORKFLOW, gh, pages, comm
 import { repairBudget, canonicalFindings, actionableFindings, validateRepairVerification,
   previousFindings } from './state.mjs';
 import { automationChanged } from './validation.mjs';
-import { currentRevision, failedBehaviorStep, normalizeFailureLog, repairRequiresRegression, reviewEvidence } from './evidence.mjs';
+import { currentRevision, failedBehaviorStep, normalizeFailureLog, repairRequiresRegression, reviewEvidence, reviewReusable } from './evidence.mjs';
 import { captureCandidate, readCandidate, restoreCandidate, verificationValid } from './verification.mjs';
 
 const taskFile = path.join(WORK, 'task.json');
@@ -157,12 +157,12 @@ function prepareIssue(task, issue, history) {
       return false;
     }
   }
+  const pending = history.findLast(record => record.kind === task.mode && record.status === 'publishing' && record.output_sha);
   const existing = pullRequestsForBranch(task);
   if (!existing.length && task.mode === 'issue') {
     existing.push(...pullRequestsForBranch({ ...task, branch: 'codex/issue-' + issue.number }));
   }
   if (existing.length) {
-    const pending = history.findLast(record => record.kind === task.mode && record.status === 'publishing' && record.output_sha);
     const pr = existing.length === 1 ? existing[0] : null;
     const origin = pr && recordFrom(pr);
     if (pending && pr?.user?.login === BOT && sameRepository(pr, task.repo) &&
@@ -182,10 +182,35 @@ function prepareIssue(task, issue, history) {
     save(taskFile, task);
     return false;
   }
+  const branchTip = remoteBranchFor(task);
+  if (branchTip) {
+    if (recoverablePublication(pending, branchTip)) {
+      const publication = { ...task, run_id: pending.run_id };
+      const pr = openProposal(publication, pending);
+      comment(task.repo, task.number, { ...pending, status: 'complete', pr: pr.number, pr_node_id: pr.node_id },
+        '**Verified publication recovered** · [Pull request #' + pr.number + '](' + pr.html_url + ')', pending.comment_id);
+      task.skip_reason = 'Recovered the verified branch without another model session.';
+    } else {
+      task.skip_reason = 'The existing task branch does not match a recoverable verified publication. Check the branch and original run.';
+    }
+    save(taskFile, task);
+    return false;
+  }
   if (task.deployment) task.context.deployment = task.deployment;
   task.context.issue = { number: issue.number, title: bounded(issue.title, 500),
     body: bounded(issue.body, 16000), author: issue.user.login };
   return true;
+}
+
+function remoteBranchFor(task) {
+  try { return gh('repos/' + task.repo + '/branches/' + encodeURIComponent(task.branch)); }
+  catch (error) { if (error.httpStatus !== 404) throw error; }
+}
+
+export function recoverablePublication(record, branchTip) {
+  return record?.status === 'publishing' && Boolean(record.output_sha) && record.output_sha === branchTip?.commit?.sha &&
+    Boolean(record.publication?.tree) && record.publication.tree === branchTip.commit.commit?.tree?.sha &&
+    typeof record.publication?.title === 'string' && typeof record.publication?.description === 'string';
 }
 
 function pullRequestsForBranch(task) {
@@ -199,6 +224,14 @@ function requestFromReview(task, requestId) {
     saved.base_sha === task.base_sha && saved.status === 'complete' ? unresolvedFindings(saved) : [];
 }
 
+function issueEvidence(issue, repo) {
+  const identity = { number: issue.number, repository: repo };
+  if ((issue.body || '').length > 16000) {
+    return { ...identity, reference: repo + '#' + issue.number + ' requirements beyond the supported input size', unavailable: true };
+  }
+  return { ...identity, title: issue.title, body: issue.body || '' };
+}
+
 function nativeIssueEvidence(pr, repo) {
   const response = gh('graphql', { method: 'POST', body: {
     query: 'query($id:ID!) { node(id:$id) { ... on PullRequest { id closingIssuesReferences(first:20) { ' +
@@ -208,10 +241,7 @@ function nativeIssueEvidence(pr, repo) {
   const node = response.data?.node;
   if (response.errors?.length || node?.id !== pr.node_id || !node?.closingIssuesReferences ||
       node.closingIssuesReferences.pageInfo.hasNextPage) throw new Error('The native issue link list is unavailable or incomplete');
-  return node.closingIssuesReferences.nodes.map(issue => ({
-    number: issue.number, title: bounded(issue.title, 500), body: bounded(issue.body, 2000),
-    repository: issue.repository?.nameWithOwner || repo,
-  }));
+  return node.closingIssuesReferences.nodes.map(issue => issueEvidence(issue, issue.repository?.nameWithOwner || repo));
 }
 
 function prepareReview(task, pr, metadata, files, validation, linkedIssues) {
@@ -242,7 +272,7 @@ function prepareReview(task, pr, metadata, files, validation, linkedIssues) {
     task.context.discussion, platform, process.env.GITHUB_SHA || pr.base.sha]));
   task.trusted_check = automationChanged(files);
   task.machine_checks = task.trusted_check ? [] : evidence.steps;
-  if (prior?.review?.inputs === task.review_inputs) {
+  if (reviewReusable(prior?.review, task.review_inputs, task.review_key)) {
     const last = prior.review;
     const clean = last.status === 'complete' && !unresolvedFindings(last).length;
     const repairable = canRepairFindings(task, last, task.history);
@@ -421,7 +451,7 @@ async function prepare(kind) {
       try {
         const item = gh('repos/' + repo + '/issues/' + integer(ref.slice(1)));
         if (item.pull_request) return [];
-        return [{ number: item.number, title: bounded(item.title, 500), body: bounded(item.body, 4000) }];
+        return [issueEvidence(item, repo)];
       } catch (error) {
         return error.httpStatus === 404 ? [] : [{ reference: ref, unavailable: true }];
       }
@@ -619,6 +649,19 @@ function issueBody(task, result, checks) {
     '\n\n[Verification run](' + runUrl(task) + ')' + reference;
 }
 
+function openProposal(task, record) {
+  const { title, description } = record.publication;
+  const body = task.mode === 'manual' ? description : marker({ kind: 'origin', issue: task.number,
+    branch: task.branch, initial_sha: record.output_sha, run_id: task.run_id }) + '\n' + description;
+  const pr = gh('repos/' + task.repo + '/pulls', { method: 'POST', body: {
+    head: task.branch, base: task.default_branch, title, body, draft: task.mode === 'manual',
+  } });
+  if (pr.head.sha !== record.output_sha || !sameRepository(pr, task.repo)) {
+    throw new Error('The pull request head changed during verified publication');
+  }
+  return pr;
+}
+
 async function publishCandidate() {
   const digest = process.env.CANDIDATE_DIGEST;
   const candidate = readCandidate(candidateFile, digest);
@@ -641,9 +684,7 @@ async function publishCandidate() {
     '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com', 'commit-tree', candidate.tree, '-p', task.head_sha],
   { input: message, env: gitDates(date) }).trim());
   const checks = receipt.checks.map(check => check.name);
-  const branchEndpoint = 'repos/' + task.repo + '/branches/' + encodeURIComponent(task.branch);
-  let remoteBranch;
-  try { remoteBranch = gh(branchEndpoint); } catch (error) { if (error.httpStatus !== 404) throw error; }
+  const remoteBranch = remoteBranchFor(task);
   const state = publicationState(remoteBranch?.commit?.sha || '', task.mode === 'repair' ? task.head_sha : '', commit);
   if (task.mode === 'repair') {
     if (state === 'published') return finishRepair(task, commit, checks);
@@ -663,21 +704,18 @@ async function publishCandidate() {
   }
   if (state === 'superseded') throw new Error('The task branch advanced; a maintainer must inspect it before publication');
   if (task.mode !== 'manual' && (!ownedIssueRecord(task) || gh('repos/' + task.repo + '/issues/' + task.number).state !== 'open')) return;
+  const publication = { ...task.record, output_sha: commit, status: 'publishing',
+    publication: { tree: candidate.tree, title: subject, description: issueBody(task, result, checks) } };
   if (task.mode !== 'manual') {
-    task.record = { ...task.record, output_sha: commit, status: 'publishing' };
-    comment(task.repo, task.number, task.record, 'Publishing verified changes.\n\n[Run details](' + runUrl(task) + ')', task.comment_id);
+    task.record = publication;
+    comment(task.repo, task.number, publication, 'Publishing verified changes.\n\n[Run details](' + runUrl(task) + ')', task.comment_id);
   }
   if (state === 'ready') command('git', pushArguments(task, commit, remote), { cwd: ROOT });
   const existing = pullRequestsForBranch(task);
   if (existing.length > 1 || existing.some(pr => pr.head.sha !== commit || pr.user?.login !== BOT || pr.base.ref !== task.default_branch)) {
     throw new Error('Existing pull request does not match the verified publication');
   }
-  const description = issueBody(task, result, checks);
-  const body = task.mode === 'manual' ? description : marker({ kind: 'origin', issue: task.number,
-    branch: task.branch, initial_sha: commit, run_id: task.run_id }) + '\n' + description;
-  const pr = existing[0] || gh('repos/' + task.repo + '/pulls', { method: 'POST', body: {
-    head: task.branch, base: task.default_branch, title: subject, body, draft: task.mode === 'manual',
-  } });
+  const pr = existing[0] || openProposal(task, publication);
   if (task.mode !== 'manual') {
     comment(task.repo, task.number, { ...task.record, status: 'complete', output_sha: commit, pr: pr.number },
       '**Verified candidate published** · [Pull request #' + pr.number + '](' + pr.html_url + ')\n\n[Verification run](' + runUrl(task) + ')',
