@@ -21,6 +21,8 @@ The required checks on `master` are **Validate app** and **Independent review**,
 
 The PR has one current bot summary. It identifies the revision, machine-verified checks, verdict and useful next action. Model-reported checks, findings and older attempts belong in the run details. A superseded attempt ends quietly. A persistent blocker pauses new model sessions until the required evidence changes. When candidate setup fails, retry the failed verification job to reuse the same staged artifact. If it expires after seven days, a maintainer can request another candidate after restoring the verification environment. One automatic repair is allowed per PR. A maintainer can request another with new evidence. Findings in protected workflow or configuration paths go directly to the maintainer worktree.
 
+Review evidence is a snapshot. GitHub PR edits and issue changes refresh it when GitHub emits the corresponding activity. Check the current revision and Development links before merging if issue associations were edited.
+
 A draft gets validation without model follow-up. If GitHub holds checks for an automated update, use **Approve workflows to run** on the PR. That authorizes execution. The required checks and the maintainer’s merge decision still apply.
 
 ## Authentication and isolation

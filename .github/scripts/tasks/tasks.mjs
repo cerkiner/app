@@ -298,7 +298,8 @@ function prepareReview(task, pr, metadata, files, validation, linkedIssues) {
     policy: process.env.GITHUB_SHA || pr.base.sha,
     semanticInputs: {
       purpose: task.requirements_snapshot,
-      unavailable: linkedIssues.filter(item => item.unavailable).map(item => 'linked issue ' + item.reference),
+      unavailable: [...((pr.body || '').length > 20000 ? ['the complete pull request description'] : []),
+        ...linkedIssues.filter(item => item.unavailable).map(item => 'linked issue ' + item.reference)],
     },
   });
   const prior = task.history.findLast(record => record.kind === 'summary');
@@ -848,7 +849,7 @@ function invalidateReviewEvidence() {
   const repo = repository(process.env.GITHUB_REPOSITORY);
   const event = json(process.env.GITHUB_EVENT_PATH);
   const defaultBranch = branch(gh('repos/' + repo).default_branch);
-  const issue = event.issue?.number;
+  const issue = event.action === 'edited' ? event.issue?.number : null;
   const targets = event.pull_request ? [prFor(repo, event.pull_request.number)] :
     pages('repos/' + repo + '/pulls?state=open&base=' + encodeURIComponent(defaultBranch) + '&per_page=100');
   for (const pr of targets) {
@@ -860,16 +861,18 @@ function invalidateReviewEvidence() {
     const requirements = reviewRequirements(pr, linkedIssueRequirements(pr, repo, true));
     if (!needsUpdatedReview(pr, latest, requirements)) continue;
     reviewStatus(task, 'pending', 'The pull request requirements changed. Waiting for fresh review.');
-    const posted = summary(task, 'Waiting for review', {
-      detail: 'The pull request or linked issue requirements changed.',
-      pending_requirements: requirements, repair_reservation: null,
-    });
-    if (!posted) continue;
     gh('repos/' + repo + '/actions/workflows/' + TASK_WORKFLOW + '/dispatches', {
       method: 'POST', body: { ref: defaultBranch, inputs: {
         task: 'review', pr_number: String(pr.number), expected_head_sha: pr.head.sha,
       } },
     });
+    const afterDispatch = records(commentsFor(repo, pr.number)).findLast(record => record.kind === 'summary');
+    if (needsUpdatedReview(pr, afterDispatch, requirements)) {
+      summary(task, 'Waiting for review', {
+        detail: 'The pull request or linked issue requirements changed.',
+        pending_requirements: requirements, repair_reservation: null,
+      });
+    }
   }
 }
 
