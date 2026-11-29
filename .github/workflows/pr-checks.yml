@@ -31,6 +31,7 @@ jobs:
     timeout-minutes: 20
     outputs:
       review_runtime: ${{ steps.scope.outputs.review_runtime }}
+      target_verified: ${{ steps.scope.outcome == 'success' }}
     env:
       PUPPETEER_SKIP_DOWNLOAD: 'true'
     steps:
@@ -38,7 +39,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-          ref: ${{ github.event.pull_request.merge_commit_sha || inputs.expected_head_sha }}
+          ref: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_head_sha }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
@@ -90,7 +91,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.merge_commit_sha || inputs.expected_head_sha }}
+          ref: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_head_sha }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
@@ -106,7 +107,7 @@ jobs:
   follow_up:
     name: Start review or repair
     needs: [validate, review_input]
-    if: always() && (needs.validate.result == 'failure' || (needs.validate.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.review_input.result))) && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: always() && needs.validate.outputs.target_verified == 'true' && (needs.validate.result == 'failure' || (needs.validate.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.review_input.result))) && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

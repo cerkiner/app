@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { gh, pages, repository, integer, output, sha } from './lib.mjs';
+import { gh, pages, repository, integer, output, sha, command } from './lib.mjs';
 
 const reviewRuntimePaths = new Set([
   '.nvmrc',
@@ -12,6 +12,16 @@ const reviewRuntimePaths = new Set([
 export function reviewRuntimeChanged(files, total) {
   return files.length !== total || files.some(({ filename, previous_filename }) =>
     reviewRuntimePaths.has(filename) || reviewRuntimePaths.has(previous_filename));
+}
+
+export function matchesNativeMerge(checkout, eventSha, pr) {
+  const [merge, base, head] = checkout.trim().split(' ');
+  return merge === eventSha && head === pr.head.sha && base === pr.base.sha;
+}
+
+export function appValidationConclusion(job) {
+  return job.steps?.some(step => step.name === 'Select documentation-only validation' && step.conclusion === 'success') ?
+    job.conclusion : null;
 }
 
 export function documentationPath(file) {
@@ -28,6 +38,9 @@ if (process.argv[1] === import.meta.filename) {
   const number = integer(payload.pull_request?.number || process.env.PR_NUMBER);
   const pr = gh(`repos/${repo}/pulls/${number}`);
   if (pr.head.sha !== sha(process.env.EXPECTED_SHA)) throw new Error('The PR revision changed before validation');
+  if (payload.pull_request && !matchesNativeMerge(command('git', ['rev-list', '--parents', '-n', '1', 'HEAD']), process.env.GITHUB_SHA, pr)) {
+    throw new Error('The native merge checkout does not match the current PR head and base.');
+  }
   if (!payload.pull_request && process.env.GITHUB_SHA !== pr.head.sha) throw new Error('Manual validation must run on the exact PR branch revision');
   const files = pages(`repos/${repo}/pulls/${number}/files?per_page=100`);
   output('documentation_only', String(documentationOnly(files, pr.changed_files)));

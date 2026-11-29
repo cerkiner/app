@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { CLI_VERSION } from './execution.mjs';
 import { retainReviewComparison } from './review-comparison.mjs';
-import { reviewRuntimeChanged } from './validation.mjs';
+import { appValidationConclusion, matchesNativeMerge, reviewRuntimeChanged } from './validation.mjs';
 
 test('the sandbox fixture follows the complete PR scope including renamed sources', () => {
   assert.equal(reviewRuntimeChanged([{ filename: 'README.md' }, { filename: 'src/app/app.component.spec.ts' }], 2), false);
@@ -16,6 +16,22 @@ test('the sandbox fixture follows the complete PR scope including renamed source
   assert.equal(reviewRuntimeChanged([{ filename: '.nvmrc' }], 1), true);
   assert.equal(reviewRuntimeChanged([{ filename: 'docs/execution.mjs', previous_filename: '.github/scripts/tasks/execution.mjs' }], 1), true);
   assert.equal(reviewRuntimeChanged([{ filename: 'README.md' }], 2), true);
+});
+
+test('native validation rejects a previous merge checkout reported for the current PR', () => {
+  const pr = { head: { sha: 'a'.repeat(40) }, base: { sha: 'b'.repeat(40) } };
+  const merge = 'c'.repeat(40);
+  assert.equal(matchesNativeMerge([merge, pr.base.sha, pr.head.sha].join(' '), merge, pr), true);
+  assert.equal(matchesNativeMerge(['d'.repeat(40), pr.base.sha, 'e'.repeat(40)].join(' '), merge, pr), false);
+  assert.equal(matchesNativeMerge([merge, pr.base.sha, 'e'.repeat(40)].join(' '), merge, pr), false);
+  assert.equal(matchesNativeMerge([merge, 'd'.repeat(40), pr.head.sha].join(' '), merge, pr), false);
+});
+
+test('repair intake cannot use an app check without a verified target', () => {
+  const scope = { name: 'Select documentation-only validation' };
+  assert.equal(appValidationConclusion({ conclusion: 'failure', steps: [{ ...scope, conclusion: 'failure' }] }), null);
+  assert.equal(appValidationConclusion({ conclusion: 'failure', steps: [{ ...scope, conclusion: 'success' }] }), 'failure');
+  assert.equal(appValidationConclusion({ conclusion: 'success', steps: [{ ...scope, conclusion: 'success' }] }), 'success');
 });
 
 function repository(t) {

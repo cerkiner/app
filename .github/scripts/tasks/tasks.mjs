@@ -6,7 +6,7 @@ import { ROOT, WORK, ARTIFACTS, CI_WORKFLOW, TASK_WORKFLOW, gh, pages, command, 
 import { repairBudget, humanRevisionAuthor, failureSignature, changedLines, canonicalFindings, actionableFindings,
   remainingFindings, repairRequestSeen, validateRepairVerification, publishedReview, previousFindings,
   latestReview, validateReviewRequest } from './state.mjs';
-import { documentationPath } from './validation.mjs';
+import { appValidationConclusion, documentationPath } from './validation.mjs';
 
 const taskFile = path.join(WORK, 'task.json');
 const commentsFor = (repo, n) => pages(`repos/${repo}/issues/${n}/comments?per_page=100`);
@@ -104,7 +104,7 @@ function verifyRun(run, repo, workflow, name, requireReviewInputs = false) {
   if (validation.length !== 1 || !['success', 'failure', 'timed_out'].includes(validation[0].conclusion)) throw new Error('The exact validation job has not finished.');
   if (requireReviewInputs && validation[0].conclusion === 'success' && jobs.some(job => job.name === 'Verify review input handling' &&
       !['success', 'skipped'].includes(job.conclusion))) throw new Error('The offline review input fixture has no passing result.');
-  return validation[0].conclusion;
+  return appValidationConclusion(validation[0]);
 }
 
 function recordReviewFindings(request) {
@@ -259,11 +259,14 @@ async function prepare(kind) {
       if (sourceReview && currentReview && currentReview.id !== sourceReview.id) return;
       if (!ci && sourceReview) {
         const candidates = gh(`repos/${repo}/actions/workflows/${CI_WORKFLOW}/runs?head_sha=${task.head_sha}&status=failure&per_page=10`).workflow_runs || [];
-        ci = candidates.find(run => run.head_sha === task.head_sha && run.repository?.full_name === repo && run.head_repository?.full_name === repo && run.path === `.github/workflows/${CI_WORKFLOW}` && run.status === 'completed' && run.conclusion === 'failure' && verifyRun(run, repo, CI_WORKFLOW, 'PR checks') !== 'success');
+        ci = candidates.filter(run => run.head_sha === task.head_sha && run.repository?.full_name === repo &&
+          run.head_repository?.full_name === repo && run.path === `.github/workflows/${CI_WORKFLOW}` &&
+          run.status === 'completed' && run.conclusion === 'failure').find(run =>
+          ['failure', 'timed_out'].includes(verifyRun(run, repo, CI_WORKFLOW, 'PR checks')));
       }
       if (ci) {
         ci.conclusion = verifyRun(ci, repo, CI_WORKFLOW, 'PR checks');
-        if (ci.conclusion === 'success') ci = null;
+        if (!['failure', 'timed_out'].includes(ci.conclusion)) ci = null;
       }
       let failed = [];
       if (ci) {
