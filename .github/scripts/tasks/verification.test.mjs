@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { appChangeRequiresRegression, currentRevision, failedBehaviorStep, normalizeFailureLog, reviewEvidence, reviewReusable } from './evidence.mjs';
 import { sha256 } from './lib.mjs';
-import { repairBudget } from './state.mjs';
+import { canonicalFindings, repairBudget } from './state.mjs';
 import { automationChanged, documentationOnly } from './validation.mjs';
 import { issuePublicationHistory, publicationState, pushArguments,
   recoverablePublication, reviewRequirements } from './tasks.mjs';
@@ -335,4 +335,16 @@ test('edited linked requirements invalidate a review on an unchanged commit', ()
   assert.notEqual(snapshot, reviewRequirements(pr, [{ ...issue, body: 'Additional requirement' }]));
   assert.notEqual(snapshot, reviewRequirements(pr, []));
   assert.notEqual(snapshot, reviewRequirements({ ...pr, body: 'Additional scope' }, [issue]));
+});
+
+test('an outdated finding key cannot discard a new finding on another path', () => {
+  const previous = { key: 'a'.repeat(20), path: '.github/tasks.mjs' };
+  const result = canonicalFindings([{ title: 'Current defect', path: '.github/evidence.mjs',
+    priority: 'P2', previous_key: previous.key }], [previous]);
+  assert.equal(result.length, 1);
+  assert.notEqual(result[0].key, previous.key);
+  assert.equal(result[0].previous_key, null);
+  assert.equal(result[0].priority, 'P2');
+  assert.equal(canonicalFindings([{ title: 'Same defect', path: previous.path, previous_key: previous.key }],
+    [previous])[0].key, previous.key);
 });

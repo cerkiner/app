@@ -229,10 +229,12 @@ function pullRequestsForBranch(task) {
     encodeURIComponent(task.repo.split('/')[0] + ':' + task.branch) + '&per_page=100');
 }
 
-function requestFromReview(task, requestId) {
+function requestFromReview(task, requestId, pr) {
   const saved = task.history.findLast(record => record.kind === 'summary')?.review;
   return saved?.run_id === requestId && saved.head_sha === task.head_sha &&
-    saved.base_sha === task.base_sha && saved.status === 'complete' ? unresolvedFindings(saved) : [];
+    saved.base_sha === task.base_sha && saved.status === 'complete' &&
+    saved.requirements_snapshot === reviewRequirements(pr, linkedIssueRequirements(pr, task.repo, true)) ?
+    unresolvedFindings(saved) : [];
 }
 
 function issueEvidence(issue, repo) {
@@ -256,8 +258,10 @@ function nativeIssueEvidence(pr, repo) {
 }
 
 function linkedIssueRequirements(pr, repo, includeNative) {
-  const linked = [...new Set((pr.body || '').match(/(?<![\w/])#[1-9]\d*/g) || [])].slice(0, 4);
-  let linkedIssues = linked.flatMap(ref => {
+  const origin = recordFrom(pr);
+  const originatingIssue = origin?.kind === 'origin' && origin.issue ? ['#' + integer(origin.issue)] : [];
+  const linked = [...new Set([...originatingIssue, ...((pr.body || '').match(/(?<![\w/])#[1-9]\d*/g) || [])])];
+  let linkedIssues = linked.slice(0, 20).flatMap(ref => {
     try {
       const item = gh('repos/' + repo + '/issues/' + integer(ref.slice(1)));
       if (item.pull_request) return [];
@@ -266,6 +270,7 @@ function linkedIssueRequirements(pr, repo, includeNative) {
       return error.httpStatus === 404 ? [] : [{ reference: ref, unavailable: true }];
     }
   });
+  if (linked.length > 20) linkedIssues.push({ reference: 'references beyond the supported input size', unavailable: true });
   if (includeNative) {
     try {
       const nativeIssues = nativeIssueEvidence(pr, repo);
@@ -310,7 +315,9 @@ function prepareReview(task, pr, metadata, files, validation, linkedIssues) {
     task.context.discussion, platform, process.env.GITHUB_SHA || pr.base.sha]));
   task.trusted_check = automationChanged(files);
   task.machine_checks = task.trusted_check ? [] : evidence.steps;
-  if (reviewReusable(prior?.review, task.review_inputs, task.review_retry_key)) {
+  const replacementRequested = prior?.review?.status === 'incomplete' && task.selected_validation &&
+    prior.review.key !== task.review_key;
+  if (!replacementRequested && reviewReusable(prior?.review, task.review_inputs, task.review_retry_key)) {
     const last = prior.review;
     const clean = last.status === 'complete' && !unresolvedFindings(last).length;
     const repairable = canRepairFindings(task, last, task.history);
@@ -345,7 +352,7 @@ function prepareRepair(task, pr, currentRun, validation, request) {
   if (task.repair_source === 'review') {
     const requestId = integer(request?.review_id || process.env.TASK_REVIEW_ID);
     task.review_id = requestId;
-    task.review_findings = actionableFindings(requestFromReview(task, requestId));
+    task.review_findings = actionableFindings(requestFromReview(task, requestId, pr));
     if (!task.review_findings.length) {
       task.skip_reason = 'Request review for the current revision before dispatching a repair.';
       save(taskFile, task);
@@ -426,6 +433,8 @@ async function prepare(kind) {
     if (!currentRevision(task, pr)) return;
     save(taskFile, task);
     task.source_run_id = process.env.TASK_CHECKS_RUN_ID ? integer(process.env.TASK_CHECKS_RUN_ID) : null;
+    task.selected_validation = kind === 'review' && task.source_run_id && currentRun.event === 'workflow_dispatch' &&
+      currentRun.actor?.type === 'User' && canWrite(repo, currentRun.actor.login);
     if (!task.source_run_id && kind === 'review') {
       const runs = gh('repos/' + repo + '/actions/workflows/' + CI_WORKFLOW + '/runs?head_sha=' + task.head_sha +
         '&event=pull_request&per_page=30').workflow_runs || [];
@@ -575,7 +584,7 @@ function publishReview() {
   const findings = canonicalFindings(result.findings, task.context.pr.previous_structured_findings || []);
   const review = { head_sha: task.head_sha, base_sha: task.base_sha, run_id: task.run_id,
     key: task.review_key, retry_key: task.review_retry_key, inputs: task.review_inputs,
-    status: result.review_status, findings, checks: task.machine_checks };
+    requirements_snapshot: task.requirements_snapshot, status: result.review_status, findings, checks: task.machine_checks };
   save(path.join(ARTIFACTS, 'review-findings.json'), review);
   const significant = findings.filter(finding => finding.priority !== 'P3');
   const complete = result.review_status === 'complete';
@@ -603,8 +612,11 @@ function publishReview() {
 function reportNoChange(task, result) {
   if (isPR(task)) {
     const saved = records(commentsFor(task.repo, task.number)).findLast(record => record.kind === 'summary')?.review;
-    const review = saved?.run_id === task.review_id && saved.head_sha === task.head_sha &&
+    const scopedReview = saved?.run_id === task.review_id && saved.head_sha === task.head_sha &&
       saved.base_sha === task.base_sha && !result.unresolved.length ? saved : null;
+    const pr = scopedReview ? prFor(task.repo, task.number) : null;
+    const review = scopedReview && scopedReview.requirements_snapshot ===
+      reviewRequirements(pr, linkedIssueRequirements(pr, task.repo, true)) ? scopedReview : null;
     if (review) {
       // A separate repair review may disprove a finding. This is review
       // judgment, and cannot become machine-verified test evidence.

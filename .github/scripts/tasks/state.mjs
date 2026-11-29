@@ -26,12 +26,11 @@ export function findingKey(finding) {
 export function canonicalFindings(findings, previous = []) {
   const known = new Map(previous.map(f => [f.key, f]));
   const unique = new Map();
-  for (const [index, finding] of findings.entries()) {
-    if (finding.previous_key && (!known.has(finding.previous_key) || known.get(finding.previous_key).path !== finding.path)) {
-      throw new Error(`Invalid review finding ${index + 1}: previous_key must match a supplied finding on the same path`);
-    }
-    const key = finding.previous_key || findingKey(finding);
-    unique.set(key, { ...finding, key });
+  for (const finding of findings) {
+    const previousKey = known.get(finding.previous_key)?.path === finding.path && !unique.has(finding.previous_key) ?
+      finding.previous_key : null;
+    const key = previousKey || findingKey(finding);
+    unique.set(key, { ...finding, previous_key: previousKey, key });
   }
   return [...unique.values()];
 }
