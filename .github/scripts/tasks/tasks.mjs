@@ -6,7 +6,7 @@ import { ROOT, WORK, ARTIFACTS, CI_WORKFLOW, TASK_WORKFLOW, gh, pages, command, 
 import { repairBudget, humanRevisionAuthor, failureSignature, changedLines, canonicalFindings, actionableFindings,
   remainingFindings, repairRequestSeen, validateRepairVerification, publishedReview, previousFindings,
   latestReview, validateReviewRequest } from './state.mjs';
-import { documentationPath } from './validation.mjs';
+import { appValidationConclusion, documentationPath } from './validation.mjs';
 
 const taskFile = path.join(WORK, 'task.json');
 const commentsFor = (repo, n) => pages(`repos/${repo}/issues/${n}/comments?per_page=100`);
@@ -94,7 +94,7 @@ async function associatedPRs(repo, run) {
   }
   return result;
 }
-function verifyRun(run, repo, workflow, name) {
+function verifyRun(run, repo, workflow, name, requireReviewInputs = false) {
   if (run.repository?.full_name !== repo || run.path !== `.github/workflows/${workflow}` || !['in_progress', 'completed'].includes(run.status)) throw new Error('Workflow run provenance does not match the configured workflow');
   const definition = gh(`repos/${repo}/actions/workflows/${workflow}`);
   if (definition.id !== run.workflow_id || definition.path !== run.path || definition.name !== name) throw new Error('Workflow identity does not match the accepted task flow');
@@ -102,7 +102,9 @@ function verifyRun(run, repo, workflow, name) {
   const jobs = pages(`repos/${repo}/actions/runs/${run.id}/attempts/${integer(run.run_attempt)}/jobs?per_page=100`).flatMap(p => p.jobs || []);
   const validation = jobs.filter(job => job.name === 'Validate app');
   if (validation.length !== 1 || !['success', 'failure', 'timed_out'].includes(validation[0].conclusion)) throw new Error('The exact validation job has not finished.');
-  return validation[0].conclusion;
+  if (requireReviewInputs && validation[0].conclusion === 'success' && jobs.some(job => job.name === 'Verify review input handling' &&
+      !['success', 'skipped'].includes(job.conclusion))) throw new Error('The offline review input fixture has no passing result.');
+  return appValidationConclusion(validation[0]);
 }
 
 function recordReviewFindings(request) {
@@ -152,7 +154,7 @@ async function prepare(kind) {
     if (!task.requested_findings.length) return;
   } else if (process.env.TASK_CHECKS_RUN_ID) {
     ci = gh(`repos/${repo}/actions/runs/${integer(process.env.TASK_CHECKS_RUN_ID)}`);
-    ci.conclusion = verifyRun(ci, repo, CI_WORKFLOW, 'PR checks');
+    ci.conclusion = verifyRun(ci, repo, CI_WORKFLOW, 'PR checks', kind === 'review');
     if (!['pull_request', 'workflow_dispatch'].includes(ci.event)) return;
     if (kind === 'review' ? ci.conclusion !== 'success' : !['failure', 'timed_out'].includes(ci.conclusion)) return;
     if (kind === 'ci-repair' && ci.head_repository?.full_name !== repo) return;
@@ -257,16 +259,19 @@ async function prepare(kind) {
       if (sourceReview && currentReview && currentReview.id !== sourceReview.id) return;
       if (!ci && sourceReview) {
         const candidates = gh(`repos/${repo}/actions/workflows/${CI_WORKFLOW}/runs?head_sha=${task.head_sha}&status=failure&per_page=10`).workflow_runs || [];
-        ci = candidates.find(run => run.head_sha === task.head_sha && run.repository?.full_name === repo && run.head_repository?.full_name === repo && run.path === `.github/workflows/${CI_WORKFLOW}` && run.status === 'completed' && run.conclusion === 'failure');
+        ci = candidates.filter(run => run.head_sha === task.head_sha && run.repository?.full_name === repo &&
+          run.head_repository?.full_name === repo && run.path === `.github/workflows/${CI_WORKFLOW}` &&
+          run.status === 'completed' && run.conclusion === 'failure').find(run =>
+          ['failure', 'timed_out'].includes(verifyRun(run, repo, CI_WORKFLOW, 'PR checks')));
       }
       if (ci) {
         ci.conclusion = verifyRun(ci, repo, CI_WORKFLOW, 'PR checks');
-        if (ci.conclusion === 'success') ci = null;
+        if (!['failure', 'timed_out'].includes(ci.conclusion)) ci = null;
       }
       let failed = [];
       if (ci) {
         const jobs = pages(`repos/${repo}/actions/runs/${ci.id}/attempts/${ci.run_attempt}/jobs?per_page=100`).flatMap(p => p.jobs || []);
-        failed = jobs.filter(j => j.conclusion === 'failure');
+        failed = jobs.filter(j => j.name === 'Validate app' && ['failure', 'timed_out'].includes(j.conclusion));
         task.ci_run_id = ci.id; task.ci_run_attempt = ci.run_attempt;
         task.failure_signature = failureSignature(failed);
       }
@@ -291,7 +296,9 @@ async function prepare(kind) {
       task.context.source_review_ids = task.review_ids;
       if (ci) {
         let excerpt = 'Failure logs unavailable; inspect the failed steps and run URL.';
-        try { excerpt = command('gh', ['run', 'view', String(ci.id), '--attempt', String(ci.run_attempt), '--repo', repo, '--log-failed'], { maxBuffer: 4 * 1024 * 1024 }).slice(-14000); } catch { /* metadata is still useful */ }
+        if (failed.length) {
+          try { excerpt = command('gh', ['run', 'view', '--job', String(integer(failed[0].id)), '--repo', repo, '--log-failed'], { maxBuffer: 4 * 1024 * 1024 }).slice(-14000); } catch { /* metadata is still useful */ }
+        }
         excerpt = redactor()(excerpt).replace(/\x1b\[[0-9;]*m/g, '');
         task.context.ci = { id: ci.id, attempt: ci.run_attempt, head_sha: ci.head_sha, url: ci.html_url,
           failed_jobs: failed.map(j => ({ name: j.name, steps: j.steps?.filter(s => s.conclusion === 'failure').map(s => s.name) })), log_excerpt: excerpt };
