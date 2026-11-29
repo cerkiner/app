@@ -16,7 +16,8 @@ const applicationChecks = [
 export function regressionChecks(files = []) {
   return files.map(file => file.startsWith('src/') ?
     ['unit regression ' + file, ['npm', 'run', 'test:ci', '--', '--include=' + file], /TOTAL:\s*[1-9]\d* SUCCESS/i] :
-    ['browser regression ' + file, ['npm', 'run', 'e2e', '--', file], /\b[1-9]\d* passed\b/i]);
+    ['browser regression ' + file, ['npm', 'run', 'e2e', '--',
+      '(?:^|/)' + file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$'], /\b[1-9]\d* passed\b/i]);
 }
 
 export function regressionExecuted(output, expected) {
@@ -168,17 +169,8 @@ function runChecks(candidate, workspace, git, { trustedReview = false } = {}) {
   try {
     docker(['start', container], 30000);
     if (trustedReview) {
-      const copied = '/verification/.github/scripts/tasks';
-      const accepted = readdirSync(acceptedTests).filter(file => file.endsWith('.test.mjs'));
-      if (!check('accepted automation tests', () => {
-        if (!accepted.length) throw new Error('The accepted checkout has no automation tests');
-        docker(['exec', container, 'mkdir', '-p', copied], 30000);
-        docker(['exec', container, 'cp', '-R', '/candidate/' + testDirectory + '/.', copied], 30000);
-        for (const file of accepted) {
-          docker(['exec', container, 'cp', '--remove-destination', '/accepted-tests/' + file, copied + '/' + file], 30000);
-        }
-        docker(['exec', container, 'node', '/accepted-tests/verify-test-results.mjs', '/accepted-tests', copied], 300000);
-      })) return checks;
+      if (!check('accepted workflow decisions', () => docker(['exec', container, 'node',
+        '/accepted-tests/verify-test-results.mjs', '/candidate/' + testDirectory], 180000))) return checks;
       if (!check('candidate automation tests', () =>
         docker(['exec', container, 'bash', '-ec', 'node --test .github/scripts/tasks/*.test.mjs'], 300000))) return checks;
     }
@@ -220,7 +212,7 @@ function verifyReviewInputs() {
   git(['read-tree', sha(merge)]);
   const files = task.files.map(file => file.filename);
   const checks = runChecks({ task: { head_sha: base }, files }, workspace, git, { trustedReview: true });
-  const required = ['whitespace', 'accepted workflow checks', 'accepted automation tests',
+  const required = ['whitespace', 'accepted workflow checks', 'accepted workflow decisions',
     'candidate automation tests', ...requiredChecks(files).slice(1)];
   const result = { pr: task.number, head, base, merge, checks };
   save(path.join(WORK, 'trusted-review.json'), result);

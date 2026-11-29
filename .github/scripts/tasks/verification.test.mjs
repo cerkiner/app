@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { currentRevision, failedBehaviorStep, normalizeFailureLog, reviewEvidence, reviewReusable } from './evidence.mjs';
+import { appChangeRequiresRegression, currentRevision, failedBehaviorStep, normalizeFailureLog, reviewEvidence, reviewReusable } from './evidence.mjs';
 import { sha256 } from './lib.mjs';
 import { repairBudget } from './state.mjs';
 import { automationChanged, documentationOnly } from './validation.mjs';
@@ -188,7 +188,7 @@ test('runner confirms a changed regression test actually executed', () => {
   const [, unitArgs, unitResult] = regressionChecks(['src/app/app.component.spec.ts'])[0];
   const [, browserArgs, browserResult] = regressionChecks(['e2e/app.spec.ts'])[0];
   assert.ok(unitArgs.includes('--include=src/app/app.component.spec.ts'));
-  assert.ok(browserArgs.includes('e2e/app.spec.ts'));
+  assert.equal(browserArgs.at(-1), '(?:^|/)e2e/app\\.spec\\.ts$');
   const focused = regressionChecks(['src/a.spec.ts', 'src/b.spec.ts', 'e2e/app.spec.ts']);
   assert.deepEqual(focused.map(([name]) => name),
     ['unit regression src/a.spec.ts', 'unit regression src/b.spec.ts', 'browser regression e2e/app.spec.ts']);
@@ -216,7 +216,7 @@ function healthFixture() {
   }
   const options = args.join(' ');
   const login = process.env.CODEX_HOME;
-  if (!args.includes('--ignore-user-config') || !options.includes('forced_login_method="chatgpt"') ||
+  if (!args.includes('--ignore-user-config') || !args.includes('--skip-git-repo-check') || !options.includes('forced_login_method="chatgpt"') ||
       !options.includes(JSON.stringify(login) + '="deny"') || process.env.GH_TOKEN) process.exit(2);
   process.stdin.resume();
   process.stdin.on('end', () => console.log(JSON.stringify({ type: 'item.completed',
@@ -311,4 +311,10 @@ test('instruction overrides receive automation validation wherever they are defi
     assert.ok(automationChanged([{ filename }]));
     assert.equal(documentationOnly([{ filename }], 1), false);
   }
+});
+
+test('app dependencies and build inputs require regression coverage', () => {
+  assert.ok(appChangeRequiresRegression(['package-lock.json']));
+  assert.ok(appChangeRequiresRegression(['src/app/app.component.ts']));
+  assert.ok(!appChangeRequiresRegression(['README.md', 'src/app/app.component.spec.ts']));
 });

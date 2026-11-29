@@ -58,6 +58,12 @@ export function failedBehaviorStep(job) {
   ].includes(step.name));
 }
 
+export function appChangeRequiresRegression(files) {
+  return files.some(file => (file.startsWith('src/') && !documentationPath(file) &&
+    !/\.(?:spec|test)\.[^/]+$/.test(file) && !['src/test.ts', 'src/karma.conf.js'].includes(file)) ||
+    /^(?:package(?:-lock)?\.json|\.npmrc|angular\.json|tsconfig(?:\.app)?\.json|ngsw-config\.json|\.browserslistrc|\.nvmrc)$/.test(file));
+}
+
 export function repairRequiresRegression(files, findings, source) {
   const appCode = files.some(file => !documentationPath(file) && !/\.(?:spec|test)\.[^/]+$/.test(file));
   return appCode && (source === 'ci' || findings.some(finding => !documentationPath(finding.path)));

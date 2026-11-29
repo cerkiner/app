@@ -171,7 +171,7 @@ async function checkLogin() {
   const workspace = path.join(WORK, 'login-check');
   mkdirSync(workspace, { recursive: true });
   const args = ['exec', '--strict-config', '--ignore-user-config', '--ignore-rules', '--ephemeral',
-    '--cd', workspace, '--json', '--color', 'never'];
+    '--skip-git-repo-check', '--cd', workspace, '--json', '--color', 'never'];
   for (const [key, value] of Object.entries(settings(workspace, 'review', { credentials, scratch: workspace }))) {
     args.push('-c', key + '=' + toml(value));
   }

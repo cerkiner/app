@@ -7,7 +7,7 @@ import { BOT, ROOT, WORK, ARTIFACTS, CI_WORKFLOW, TASK_WORKFLOW, gh, pages, comm
 import { repairBudget, canonicalFindings, actionableFindings, validateRepairVerification,
   previousFindings } from './state.mjs';
 import { automationChanged } from './validation.mjs';
-import { currentRevision, failedBehaviorStep, normalizeFailureLog, repairRequiresRegression, reviewEvidence, reviewReusable } from './evidence.mjs';
+import { appChangeRequiresRegression, currentRevision, failedBehaviorStep, normalizeFailureLog, repairRequiresRegression, reviewEvidence, reviewReusable } from './evidence.mjs';
 import { captureCandidate, readCandidate, restoreCandidate, verificationValid } from './verification.mjs';
 
 const taskFile = path.join(WORK, 'task.json');
@@ -68,7 +68,8 @@ function summary(task, status, { detail = '', action = '', checks = [], ...field
 function ownsCurrentRepair(task) {
   if (!current(task)) return false;
   const record = records(commentsFor(task.repo, task.number)).findLast(item => item.kind === 'summary');
-  return record?.run_id === task.run_id && record.head_sha === task.head_sha && record.base_sha === task.base_sha;
+  const reservation = record?.repair_reservation;
+  return reservation?.run_id === task.run_id && reservation.head_sha === task.head_sha && reservation.base_sha === task.base_sha;
 }
 
 function ownedIssueRecord(task) {
@@ -519,6 +520,7 @@ function reserve() {
     summary(task, task.mode === 'review' ? 'Reviewing' : 'Investigating repair', {
       checks: task.machine_checks || [],
       ...(attempt ? { repair_attempts: [...(previous?.repair_attempts || []), attempt],
+        repair_reservation: { run_id: task.run_id, head_sha: task.head_sha, base_sha: task.base_sha },
         ...(task.budget.automatic ? { automatic_repair_used: true } : {}) } : {}),
     });
     reviewStatus(task, 'pending', 'Current revision is under review or repair.');
@@ -563,6 +565,7 @@ function publishReview() {
     significant.length + ' material finding(s). ' + significant.slice(0, 2).map(finding => finding.title).join('. ');
   const posted = summary(task, clean ? 'Verified' : complete ? 'Changes needed' : 'Blocked', {
     detail, checks: task.machine_checks, review, blocker: null, blocked_evidence: !complete ? task.review_key : null,
+    ...(clean ? { repair_reservation: null } : {}),
     action: repairAllowed || clean ? '' : complete ? 'Resolve the findings in the linked run before merging.' :
       'Supply the missing evidence described in the linked run before requesting another review.',
   });
@@ -617,7 +620,7 @@ function stagePublication() {
   const candidate = captureCandidate(task.head_sha);
   const regressionRequired = task.mode === 'repair' ?
     repairRequiresRegression(candidate.files, task.review_findings || [], task.repair_source) :
-    candidate.files.some(file => /^src\//.test(file) && !/\.(?:spec|test)\.[^/]+$/.test(file));
+    appChangeRequiresRegression(candidate.files);
   if (regressionRequired && !candidate.regressionFiles.length) {
     return blocked(task, 'Application change requires regression coverage in the candidate.', {
       action: 'Include a test that exercises the affected behavior.',
