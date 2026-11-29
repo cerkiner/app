@@ -132,7 +132,10 @@ test('the review worker hands every page to an offline reviewer', t => {
   const head = git('rev-parse', 'HEAD').toString().trim();
   const diff = git('diff', '--no-ext-diff', '--no-textconv', '--full-index', '--ignore-submodules=none', base, head, '--');
   const digest = createHash('sha256').update(diff).digest('hex');
-  const sandbox = process.env.REVIEW_SANDBOX;
+  const installedRuntime = process.env.REVIEW_RUNTIME_DIR;
+  const runtime = path.join(work, 'runtime');
+  if (installedRuntime) cpSync(installedRuntime, runtime, { recursive: true, verbatimSymlinks: true });
+  const sandbox = installedRuntime ? path.join(runtime, 'node_modules', '.bin', 'codex') : null;
   const credentials = path.join(work, 'credentials');
   const bin = path.join(work, 'bin');
   mkdirSync(credentials, { recursive: true });

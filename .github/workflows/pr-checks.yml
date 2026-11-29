@@ -100,8 +100,8 @@ jobs:
           CODEX_WORK: ${{ runner.temp }}/review-runtime
         run: |
           GITHUB_PATH= node .github/scripts/tasks/execution.mjs install
-          export REVIEW_SANDBOX="${CODEX_WORK}/runtime/node_modules/.bin/codex"
-          test -x "$REVIEW_SANDBOX"
+          export REVIEW_RUNTIME_DIR="${CODEX_WORK}/runtime"
+          test -x "$REVIEW_RUNTIME_DIR/node_modules/.bin/codex"
           node --test .github/scripts/tasks/review-comparison.test.mjs
 
   follow_up:
