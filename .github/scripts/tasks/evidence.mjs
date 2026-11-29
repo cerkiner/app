@@ -36,12 +36,14 @@ export function reviewEvidence({ pr, run, job, proof, files, platform, policy, s
     blocker: absent.length ? sha256(JSON.stringify([policy, absent])) : null,
     key: sha256(JSON.stringify([pr.number, pr.head.sha, pr.base.sha, run?.id, run?.run_attempt,
       policy, platform, semanticInputs])),
+    retryKey: sha256(JSON.stringify([policy, platform, semanticInputs, steps.map(name =>
+      [name, job?.steps?.find(step => step.name === name)?.conclusion])])),
     steps,
   };
 }
 
-export function reviewReusable(review, inputs, evidenceKey) {
-  return Boolean(review && review.inputs === inputs && (review.status !== 'incomplete' || review.key === evidenceKey));
+export function reviewReusable(review, inputs, retryKey) {
+  return Boolean(review && review.inputs === inputs && (review.status !== 'incomplete' || review.retry_key === retryKey));
 }
 
 export function currentRevision(task, pr) {

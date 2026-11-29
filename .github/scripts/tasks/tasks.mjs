@@ -268,11 +268,12 @@ function prepareReview(task, pr, metadata, files, validation, linkedIssues) {
   // An incomplete model review cannot bootstrap another run for the same
   // evidence, even when the request is triggered by a CI rerun.
   task.review_key = evidence.key;
+  task.review_retry_key = evidence.retryKey;
   task.review_inputs = sha256(JSON.stringify([pr.number, pr.head.sha, pr.base.sha, pr.title, pr.body, linkedIssues,
     task.context.discussion, platform, process.env.GITHUB_SHA || pr.base.sha]));
   task.trusted_check = automationChanged(files);
   task.machine_checks = task.trusted_check ? [] : evidence.steps;
-  if (reviewReusable(prior?.review, task.review_inputs, task.review_key)) {
+  if (reviewReusable(prior?.review, task.review_inputs, task.review_retry_key)) {
     const last = prior.review;
     const clean = last.status === 'complete' && !unresolvedFindings(last).length;
     const repairable = canRepairFindings(task, last, task.history);
@@ -545,7 +546,8 @@ function publishReview() {
   const result = validateResult(json(resultFile), 'review');
   const findings = canonicalFindings(result.findings, task.context.pr.previous_structured_findings || []);
   const review = { head_sha: task.head_sha, base_sha: task.base_sha, run_id: task.run_id,
-    key: task.review_key, inputs: task.review_inputs, status: result.review_status, findings, checks: task.machine_checks };
+    key: task.review_key, retry_key: task.review_retry_key, inputs: task.review_inputs,
+    status: result.review_status, findings, checks: task.machine_checks };
   save(path.join(ARTIFACTS, 'review-findings.json'), review);
   const significant = findings.filter(finding => finding.priority !== 'P3');
   const complete = result.review_status === 'complete';
@@ -684,6 +686,7 @@ async function publishCandidate() {
     '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com', 'commit-tree', candidate.tree, '-p', task.head_sha],
   { input: message, env: gitDates(date) }).trim());
   const checks = receipt.checks.map(check => check.name);
+  if (receipt.integration) checks.push('integration against ' + receipt.integration.base.slice(0, 12));
   const remoteBranch = remoteBranchFor(task);
   const state = publicationState(remoteBranch?.commit?.sha || '', task.mode === 'repair' ? task.head_sha : '', commit);
   if (task.mode === 'repair') {
@@ -755,9 +758,9 @@ function rejectCandidate() {
   const candidate = readCandidate(candidateFile, process.env.CANDIDATE_DIGEST);
   if (candidate.task.repo !== repository(process.env.GITHUB_REPOSITORY)) throw new Error('Candidate belongs to another repository');
   const receipt = JSON.parse(process.env.CANDIDATE_RECEIPT || 'null');
-  const failed = (receipt?.checks || []).filter(check => check.exit !== 0).map(check => check.name);
-  const setupBlocked = !receipt || failed.some(name => ['dependencies', 'browser setup'].includes(name));
-  blocked(candidate.task, failed.length ? 'Candidate checks failed: ' + failed.join(', ') + '.' :
+  const failed = [...(receipt?.checks || []), ...(receipt?.integration?.checks || [])].filter(check => check.exit !== 0);
+  const setupBlocked = !receipt || failed.some(check => ['dependencies', 'browser setup'].includes(check.name));
+  blocked(candidate.task, failed.length ? 'Candidate checks failed: ' + [...new Set(failed.map(check => check.name))].join(', ') + '.' :
     'Required candidate verification did not complete.', {
     action: 'Inspect the verification job in the linked run before retrying.',
     verificationBlocker: setupBlocked ? candidate.task.input_key || candidate.digest || 'candidate-setup' : null,

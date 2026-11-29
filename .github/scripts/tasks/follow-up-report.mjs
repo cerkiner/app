@@ -15,8 +15,9 @@ for (const run of runs) {
     const result = pages('repos/' + repo + '/actions/runs/' + run.id + '/attempts/' +
       attempt + '/jobs?per_page=100').flatMap(page => page.jobs || []);
     for (const job of result) {
+      if (job.conclusion === 'skipped') continue;
       if (!job.started_at || !job.completed_at) {
-        if (job.conclusion !== 'skipped') pending++;
+        pending++;
         continue;
       }
       jobs++;

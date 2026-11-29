@@ -8,7 +8,7 @@ import { currentRevision, failedBehaviorStep, normalizeFailureLog, reviewEvidenc
 import { sha256 } from './lib.mjs';
 import { repairBudget } from './state.mjs';
 import { publicationState, pushArguments, recoverablePublication } from './tasks.mjs';
-import { captureCandidate, readCandidate, regressionChecks, regressionExecuted, requiredChecks, restoreCandidate, verificationValid } from './verification.mjs';
+import { captureCandidate, readCandidate, regressionChecks, regressionExecuted, repairMergeTree, requiredChecks, restoreCandidate, verificationValid } from './verification.mjs';
 
 const head = 'a'.repeat(40);
 const base = 'b'.repeat(40);
@@ -30,6 +30,11 @@ test('review requires passing named checks for the exact PR, base and revision',
     files: [{ filename: '.github/scripts/tasks/tasks.mjs' }],
     platform: { branch_rules: [], merge_settings: { allow_squash_merge: true } } };
   assert.deepEqual(reviewEvidence(args).absent, []);
+  const retry = reviewEvidence({ ...args, run: { ...args.run, id: 201, run_attempt: 2 } });
+  assert.notEqual(retry.key, reviewEvidence(args).key);
+  assert.equal(retry.retryKey, reviewEvidence(args).retryKey);
+  assert.notEqual(retry.retryKey, reviewEvidence({ ...args,
+    job: jobForTest(expectedSteps.slice(0, -1)) }).retryKey);
   assert.ok(reviewEvidence({ ...args, job: jobForTest(expectedSteps.slice(0, -1)) }).absent.length);
   assert.ok(reviewEvidence({ ...args, run: { ...args.run, pull_requests: [{ ...pr, number: 71 }] } }).absent.length);
   assert.ok(reviewEvidence({ ...args, pr: { ...pr, base: { ...pr.base, sha: head } } }).absent.length);
@@ -183,6 +188,10 @@ test('runner confirms a changed regression test actually executed', () => {
   const [, browserArgs, browserResult] = regressionChecks(['e2e/app.spec.ts'])[0];
   assert.ok(unitArgs.includes('--include=src/app/app.component.spec.ts'));
   assert.ok(browserArgs.includes('e2e/app.spec.ts'));
+  const focused = regressionChecks(['src/a.spec.ts', 'src/b.spec.ts', 'e2e/app.spec.ts']);
+  assert.deepEqual(focused.map(([name]) => name),
+    ['unit regression src/a.spec.ts', 'unit regression src/b.spec.ts', 'browser regression e2e/app.spec.ts']);
+  assert.equal(focused[0][1].includes('--include=src/b.spec.ts'), false);
   assert.ok(unitResult.test('TOTAL: 3 SUCCESS'));
   assert.ok(browserResult.test('  4 passed (10.3s)'));
   assert.ok(!unitResult.test('TOTAL: 0 SUCCESS'));
@@ -237,10 +246,10 @@ test('an expired setup blocker permits a manual replacement only', () => {
 });
 
 test('incomplete reviews pause until evidence changes for the same revision', () => {
-  const prior = { inputs: 'same revision', status: 'incomplete', key: 'first run' };
-  assert.equal(reviewReusable(prior, 'same revision', 'first run'), true);
+  const prior = { inputs: 'same revision', status: 'incomplete', retry_key: 'first evidence' };
+  assert.equal(reviewReusable(prior, 'same revision', 'first evidence'), true);
   assert.equal(reviewReusable(prior, 'same revision', 'new evidence'), false);
-  assert.equal(reviewReusable(prior, 'different revision', 'first run'), false);
+  assert.equal(reviewReusable(prior, 'different revision', 'first evidence'), false);
   assert.equal(reviewReusable({ ...prior, status: 'complete' }, 'same revision', 'rerun'), true);
 });
 
@@ -254,4 +263,43 @@ test('interrupted publication recovers only its recorded commit and verified tre
   assert.equal(recoverablePublication({ ...published, publication: { ...published.publication, tree: head } }, branch), false);
   assert.equal(recoverablePublication({ ...published, publication: null }, branch), false);
   assert.equal(recoverablePublication(published, undefined), false);
+});
+
+test('repair publication requires passing integration on its recorded base', () => {
+  const candidate = { tree: head, run: 1, attempt: 1, files: ['README.md'],
+    task: { mode: 'repair', base_sha: base } };
+  const digest = sha256('repair fixture');
+  const checks = [{ name: 'whitespace', exit: 0 }];
+  const receipt = { digest, tree: head, run: 1, attempt: 1, checks };
+  assert.equal(verificationValid(candidate, digest, receipt), false);
+  const integration = { base, tree: 'c'.repeat(40), checks };
+  assert.equal(verificationValid(candidate, digest, { ...receipt, integration }), true);
+  assert.equal(verificationValid(candidate, digest, { ...receipt, integration: { ...integration, base: head } }), false);
+  assert.equal(verificationValid(candidate, digest, { ...receipt, integration: { ...integration,
+    checks: [{ name: 'whitespace', exit: 1 }] } }), false);
+});
+
+test('repair merge verification includes changes already on the base branch', t => {
+  const work = mkdtempSync(join(tmpdir(), 'repair-merge-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const git = (args, options = {}) => execFileSync('git',
+    ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args],
+    { ...options, cwd: work, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+  git(['init', '-q']);
+  writeFileSync(join(work, 'README.md'), 'before\n');
+  git(['add', 'README.md']);
+  git(['commit', '-qm', 'Common source']);
+  const parent = git(['rev-parse', 'HEAD']).trim();
+  writeFileSync(join(work, 'base.md'), 'already on base\n');
+  git(['add', 'base.md']);
+  git(['commit', '-qm', 'Advance base']);
+  const advanced = git(['rev-parse', 'HEAD']).trim();
+  git(['checkout', '-q', '--detach', parent]);
+  writeFileSync(join(work, 'README.md'), 'with repair\n');
+  git(['add', 'README.md']);
+  const tree = git(['write-tree']).trim();
+  const integration = repairMergeTree({ tree, task: { base_sha: advanced, head_sha: parent } }, git);
+  assert.notEqual(integration, tree);
+  assert.equal(git(['show', integration + ':README.md']), 'with repair\n');
+  assert.equal(git(['show', integration + ':base.md']), 'already on base\n');
 });

@@ -14,13 +14,9 @@ const applicationChecks = [
 ];
 
 export function regressionChecks(files = []) {
-  const unit = files.filter(file => file.startsWith('src/'));
-  const browser = files.filter(file => file.startsWith('e2e/'));
-  return [
-    ...(unit.length ? [['changed unit tests', ['npm', 'run', 'test:ci', '--', ...unit.map(file => '--include=' + file)],
-      /TOTAL:\s*[1-9]\d* SUCCESS/i]] : []),
-    ...(browser.length ? [['changed browser tests', ['npm', 'run', 'e2e', '--', ...browser], /\b[1-9]\d* passed\b/i]] : []),
-  ];
+  return files.map(file => file.startsWith('src/') ?
+    ['unit regression ' + file, ['npm', 'run', 'test:ci', '--', '--include=' + file], /TOTAL:\s*[1-9]\d* SUCCESS/i] :
+    ['browser regression ' + file, ['npm', 'run', 'e2e', '--', file], /\b[1-9]\d* passed\b/i]);
 }
 
 export function regressionExecuted(output, expected) {
@@ -109,12 +105,18 @@ export function readCandidate(file, digest, { run = process.env.GITHUB_RUN_ID, a
   return candidate;
 }
 
+function checksPass(checks, required) {
+  return Array.isArray(checks) && JSON.stringify(checks.map(check => check.name)) === JSON.stringify(required) &&
+    checks.every(check => check.exit === 0);
+}
+
 export function verificationValid(candidate, digest, receipt) {
+  const required = requiredChecks(candidate.files, candidate.regressionFiles);
   return receipt?.digest === digest && receipt.tree === candidate.tree &&
     receipt.run === candidate.run && receipt.attempt === candidate.attempt &&
-    Array.isArray(receipt.checks) &&
-    JSON.stringify(receipt.checks.map(check => check.name)) === JSON.stringify(requiredChecks(candidate.files, candidate.regressionFiles)) &&
-    receipt.checks.every(check => check.exit === 0);
+    checksPass(receipt.checks, required) && (candidate.task?.mode !== 'repair' ||
+      (receipt.integration?.base === candidate.task.base_sha && /^[a-f0-9]{40}$/.test(receipt.integration?.tree) &&
+        checksPass(receipt.integration.checks, required)));
 }
 
 function runChecks(candidate, workspace, git, { trustedReview = false } = {}) {
@@ -153,16 +155,35 @@ function runChecks(candidate, workspace, git, { trustedReview = false } = {}) {
     return ['--mount', 'type=bind,source=' + path.join(workspace, entry.name) +
       ',target=/candidate/' + entry.name + ',readonly'];
   });
+  const testDirectory = '.github/scripts/tasks';
+  const acceptedTests = path.join(ROOT, testDirectory);
+  if (trustedReview) {
+    mounts.push('--mount', 'type=bind,source=' + acceptedTests + ',target=/accepted-tests,readonly');
+  }
   const container = docker(['create', '--security-opt=no-new-privileges', '--pids-limit=2048',
     ...mounts, '--workdir', '/candidate', '--env', 'CI=true', '--env', 'PUPPETEER_SKIP_DOWNLOAD=true',
     image, 'sleep', 'infinity'], 180000);
   if (!/^[a-f0-9]{64}$/.test(container)) throw new Error('Could not identify the test container');
   try {
     docker(['start', container], 30000);
-    const automationChecks = trustedReview ? [['automation tests', ['bash', '-ec', 'node --test .github/scripts/tasks/*.test.mjs']]] : [];
+    if (trustedReview) {
+      const copied = '/verification/.github/scripts/tasks';
+      const accepted = readdirSync(acceptedTests).filter(file => file.endsWith('.test.mjs'));
+      if (!check('accepted automation tests', () => {
+        if (!accepted.length) throw new Error('The accepted checkout has no automation tests');
+        docker(['exec', container, 'mkdir', '-p', copied], 30000);
+        docker(['exec', container, 'cp', '-R', '/candidate/' + testDirectory + '/.', copied], 30000);
+        for (const file of accepted) {
+          docker(['exec', container, 'cp', '--remove-destination', '/accepted-tests/' + file, copied + '/' + file], 30000);
+        }
+        docker(['exec', container, 'node', '--test', ...accepted.map(file => copied + '/' + file)], 300000);
+      })) return checks;
+      if (!check('candidate automation tests', () =>
+        docker(['exec', container, 'bash', '-ec', 'node --test .github/scripts/tasks/*.test.mjs'], 300000))) return checks;
+    }
     const appChecks = requiredChecks(candidate.files, candidate.regressionFiles).length > 1 ?
       [...applicationChecks, ...regressionChecks(candidate.regressionFiles)] : [];
-    for (const [name, args, expected] of [...automationChecks, ...appChecks]) {
+    for (const [name, args, expected] of appChecks) {
       if (!check(name, () => {
         // The browser suite uses Python to serve the built app.
         if (name === 'browser setup') {
@@ -198,15 +219,35 @@ function verifyReviewInputs() {
   git(['read-tree', sha(merge)]);
   const files = task.files.map(file => file.filename);
   const checks = runChecks({ task: { head_sha: base }, files }, workspace, git, { trustedReview: true });
-  const required = ['whitespace', 'accepted workflow checks', 'automation tests', ...requiredChecks(files).slice(1)];
+  const required = ['whitespace', 'accepted workflow checks', 'accepted automation tests',
+    'candidate automation tests', ...requiredChecks(files).slice(1)];
   const result = { pr: task.number, head, base, merge, checks };
   save(path.join(WORK, 'trusted-review.json'), result);
-  if (JSON.stringify(checks.map(check => check.name)) !== JSON.stringify(required) || checks.some(check => check.exit !== 0)) {
+  if (!checksPass(checks, required)) {
     throw new Error('Accepted workflow validation did not pass on the current PR merge tree');
   }
   task.machine_checks = checks.map(check => check.name);
   task.context.ci.accepted_validation = result;
   save(taskFile, task);
+}
+
+export function repairMergeTree(candidate, git) {
+  const base = sha(candidate.task.base_sha);
+  const head = sha(git(['-c', 'commit.gpgsign=false', 'commit-tree', candidate.tree,
+    '-p', candidate.task.head_sha], { input: 'Verify repair integration\n' }).trim());
+  return sha(git(['merge-tree', '--write-tree', base, head]).trim());
+}
+
+function verifyRepairIntegration(candidate, git, branchChecks) {
+  const tree = repairMergeTree(candidate, git);
+  const base = candidate.task.base_sha;
+  if (tree === candidate.tree) return { base, tree, checks: branchChecks };
+  const workspace = path.join(WORK, 'verify-integration');
+  mkdirSync(workspace, { recursive: true });
+  const merged = indexGit(ROOT, workspace, path.join(WORK, 'verify-integration.index'));
+  merged(['read-tree', tree]);
+  const checks = runChecks({ ...candidate, task: { ...candidate.task, head_sha: base } }, workspace, merged);
+  return { base, tree, checks };
 }
 
 async function main() {
@@ -215,22 +256,33 @@ async function main() {
   const candidate = readCandidate(path.join(WORK, 'candidate.json'), digest);
   const repo = repository(process.env.GITHUB_REPOSITORY);
   if (candidate.task.repo !== repo) throw new Error('Candidate belongs to another repository');
-  if (candidate.task.head_sha !== process.env.GITHUB_SHA) {
-    command('git', ['fetch', '--no-tags', '--depth=1', 'https://github.com/' + repo + '.git', candidate.task.head_sha], {
+  const source = candidate.task.mode === 'repair' ? [candidate.task.head_sha, sha(candidate.task.base_sha)] :
+    candidate.task.head_sha !== process.env.GITHUB_SHA ? [candidate.task.head_sha] : [];
+  if (source.length) {
+    command('git', ['fetch', '--no-tags', 'https://github.com/' + repo + '.git', ...source], {
       cwd: ROOT, env: cleanEnvironment(), timeout: 120000,
     });
   }
   const workspace = path.join(WORK, 'verify-workspace');
   const git = restoreCandidate(candidate, { workspace });
   const checks = runChecks(candidate, workspace, git);
+  const required = requiredChecks(candidate.files, candidate.regressionFiles);
   const receipt = { digest, tree: candidate.tree, run: candidate.run, attempt: candidate.attempt, checks };
+  if (candidate.task.mode === 'repair' && checksPass(checks, required)) {
+    receipt.integration = verifyRepairIntegration(candidate, git, checks);
+  }
   output('receipt', JSON.stringify(receipt));
-  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-    '## Candidate verification\n\n' + 'Tree: `' + receipt.tree + '`\n\n' +
-    requiredChecks(candidate.files, candidate.regressionFiles).map(name => {
-      const result = checks.find(check => check.name === name);
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    const report = (title, checkResults) => title + '\n\n' + required.map(name => {
+      const result = checkResults.find(check => check.name === name);
       return '- ' + name + ' — ' + (result ? 'exit ' + result.exit : 'not run');
-    }).join('\n') + '\n');
+    }).join('\n') + '\n';
+    const branch = report('Tree: `' + receipt.tree + '`', checks);
+    const integration = receipt.integration ?
+      '\n' + report('Merged with base `' + receipt.integration.base + '` as tree `' + receipt.integration.tree + '`',
+        receipt.integration.checks) : '';
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Candidate verification\n\n' + branch + integration);
+  }
   if (!verificationValid(candidate, digest, receipt)) throw new Error('Required candidate checks did not pass');
 }
 

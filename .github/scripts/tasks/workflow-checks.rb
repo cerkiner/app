@@ -1,18 +1,29 @@
 require 'yaml'
 
-workflows = Dir['.github/workflows/*.yml'].each_with_object({}) do |file, result|
-  document = YAML.parse_file(file)
-  abort("Invalid workflow: #{file}") unless document.root.is_a?(Psych::Nodes::Mapping)
-  result[file] = document.to_ruby
+def workflow_source(file)
+  root = File.realpath('.')
+  unless File.file?(file) && File.realpath(file) == File.expand_path(file, root)
+    abort("Workflow inputs must be regular files in the checkout: #{file}")
+  end
+
+  File.read(file)
 end
 
-Dir['.github/actions/*/action.yml'].each do |file|
-  abort("Invalid action: #{file}") unless YAML.parse_file(file).root.is_a?(Psych::Nodes::Mapping)
+def workflow_yaml(file)
+  document = YAML.safe_load(workflow_source(file), aliases: true)
+  abort("Expected a YAML mapping: #{file}") unless document.is_a?(Hash)
+  document
 end
+
+workflows = Dir['.github/workflows/*.yml'].each_with_object({}) do |file, result|
+  result[file] = workflow_yaml(file)
+end
+
+Dir['.github/actions/*/action.yml'].each { |file| workflow_yaml(file) }
 
 pins = Hash.new { |found, action| found[action] = [] }
 (Dir['.github/workflows/*.yml'] + Dir['.github/actions/*/action.yml']).each do |file|
-  File.read(file).scan(/uses:\s+(actions\/[\w-]+)@([a-f0-9]{40})\b/).each do |action, revision|
+  workflow_source(file).scan(/uses:\s+(actions\/[\w-]+)@([a-f0-9]{40})\b/).each do |action, revision|
     pins[action] << revision
   end
 end
