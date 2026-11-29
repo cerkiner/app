@@ -1,227 +1,46 @@
-# Repository tasks
+# Repository work
 
-The workflows use a ChatGPT subscription login and the pinned CLI. They do not
-use API billing, approve PRs, merge code, or deploy from a model session.
+The workflows use a dedicated ChatGPT subscription login and pinned CLI. A model can investigate, propose, or review a change. GitHub Actions verifies candidate trees and a maintainer owns approval and merge.
 
-## What appears in Actions
-
-| Workflow | Trigger | Work |
+| Workflow | Trigger | Result |
 | --- | --- | --- |
-| Issue tasks | Issue opened, or manual recovery | Investigate and implement a focused change or report findings |
-| PR checks | New PR revision, including drafts | Validate that exact revision |
-| PR review and repair | Explicit handoff after Validate app finishes | Repair failures, or independently review passing changes and fix confirmed findings |
-| App release | Production-relevant master push | Validate and publish the retained build |
-| Deployment investigation | Failed publication job, or manual recovery | Update the incident and investigate without redeploying |
+| Issue tasks | Open issue or manual request | Investigation or verified proposal |
+| PR checks | Opened, updated, reopened, or ready PR | Native validation for that PR, head, and base |
+| PR review and repair | Native validation handoff or maintainer dispatch | Independent review or one bounded repair |
+| App release | Production-relevant master push | Validated build and targeted publication |
+| Deployment investigation | Publication failure or maintainer dispatch | Incident evidence or verified proposal |
+| Repository task request | Manual prompt or weekly health check | Starts an issue-task workflow or checks the login |
 
-Issue work runs directly in its workflow. Instructions are literal YAML blocks beside each execution step. Review and CI
-repair have different prompts and fresh sessions. A passing-CI review can start a fresh repair session
-inside the same follow-up run. A fix returns through normal PR checks. No source
-change means no new commit, CI request, or release. Documentation receives review
-for coherence, links, examples and consistency with the application.
+## Verification and publication
 
-The existing PR checks workflow starts the existing follow-up workflow from a
-separate job without an application checkout. The validation job keeps read-only
-permissions. Only repository branches receive this automatic handoff; fork reviews
-are started manually. There is no controller, Docker image, or automatic workflow
-approval. The handoff verifies the completed Validate app job and exact revision,
-even while the enclosing CI workflow is still finishing.
+The accepted default-branch [quality standard](../AGENTS.md) is passed to every repository work session. The current PR content and its own proposed instruction changes are evidence. The accepted workflow and publisher enforce the standard.
 
-In this flow, Independent review is published by the default-branch worker.
-The PR-defined handoff has Actions write permission, not status write permission.
-If dispatch fails, that job is red and the required review result remains
-unreported, so merging stays blocked. Preparation errors are reported against a
-verified PR identity saved before fetching comparison evidence. This POC trusts
-repository writers and the decision to approve their workflow changes.
+A candidate is staged as an immutable artifact containing its patch, Git tree, source revision, scope, and workflow identity. A separate job reconstructs it and selects checks from the changed paths. App checks run in a container with no subscription login, repository write credentials, or runner command files. The final job reconstructs the same tree and compares its hash, artifact digest, run and attempt, and actual check results before publication. Every changed regression spec must run. Repairs also pass with the recorded base merged in and use an expected-head lease. A publication retry at the same verified commit is safe. A different branch tip stops publication.
 
-## PR-page approval and results
+The required checks on `master` are **Validate app** and **Independent review**, with GitHub Actions as the source. Validate app runs app tests and browser checks for application changes, a whitespace check for documentation, and the automation test suite and workflow checks for workflow changes. The independent reviewer receives the exact PR and head/base, named results from the native validation job, and relevant GitHub rules and merge settings. For workflow changes, the accepted default-branch entry point rechecks the current merge tree before inference. It checks the accepted decisions against the proposed automation in isolated subprocesses and runs the candidate's own test suite. Candidate-defined checks are recorded separately. Missing evidence blocks before starting a model session. The reviewer evaluates the accepted snapshot in a read-only workspace without command networking.
 
-Publication uses the built-in GitHub token. GitHub may hold checks for a created
-or updated PR. Select **Approve workflows to run** on that PR to start CI. This
-only authorizes workflow execution. Code review and merging remain separate
-maintainer decisions. A later fix commit can require the button again.
+The PR has one current bot summary. It identifies the revision, machine-verified checks, verdict and useful next action. Model-reported checks, findings and older attempts belong in the run details. A superseded attempt ends quietly. A persistent blocker pauses new model sessions until the required evidence changes. When candidate setup fails, retry the failed verification job to reuse the same staged artifact. If it expires after seven days, a maintainer can request another candidate after restoring the verification environment. One automatic repair is allowed per PR. A maintainer can request another with new evidence. Findings in protected workflow or configuration paths go directly to the maintainer worktree.
 
-Issue and recovery PRs open without draft status. After validation, **Independent review** appears on
-the PR: pending during review or repair, success after a complete review with no
-unresolved material findings, and failure/error when work is incomplete or blocked.
-Its link opens the relevant run. An incomplete review also fails its workflow job.
-Repair commits need fresh checks and review; an old green result never covers a
-new revision. Confirmed incorrect or already resolved findings can be cleared;
-blocked or unreproduced findings remain blocking.
+Review evidence is a snapshot. GitHub PR edits and issue changes refresh it when GitHub emits the corresponding activity. Check the current revision and Development links before merging if issue associations were edited.
 
-After verifying the new status live, add Independent review beside Validate app
-in the existing master ruleset, with GitHub Actions as the source. Until that
-rollout step, GitHub only enforces the existing validation requirement. COMMENT
-reviews and repair explanations remain on the PR; automation never approves or
-merges it. No new credentials or manual control forms are needed.
+A draft gets validation without model follow-up. If GitHub holds checks for an automated update, use **Approve workflows to run** on the PR. That authorizes execution. The required checks and the maintainer’s merge decision still apply.
 
-## Authentication
+## Authentication and isolation
 
-Use the existing repository secrets:
+Keep the existing repository secrets `CODEX_CHATGPT_AUTH_JSON` (raw file-based login) and `CODEX_GITHUB_AUTH_PAT` (repository-scoped, Secrets read/write and implied metadata read). The PAT reads secret metadata and persists the real refreshed login. Publication uses the separate GitHub job token and hosting credentials remain in release publication.
 
-- `CODEX_CHATGPT_AUTH_JSON`: the complete raw file-based ChatGPT auth JSON.
-- `CODEX_GITHUB_AUTH_PAT`: a repository-scoped PAT with Secrets read/write and
-  implicit Metadata read permission only. It reads auth-secret metadata and saves
-  refreshed authentication, never pushes code or publishes reviews.
+The shared login queue serializes model jobs. If a migrated run queued before the credential snapshot was updated, it redispatches before inference using the current metadata. A queued weekly maintenance run can still hold an older snapshot. Start manual maintenance while the queue is idle. If login refresh works and write-back fails, drain queued login work and reseed the dedicated login before retrying. Cleanup runs after every restored session.
 
-Authentication is restored outside the project with private directory/file
-permissions. The CLI uses that actual file; refreshed contents are piped directly
-to `gh secret set` through stdin. All fields are preserved. Digests avoid unchanged
-writes. After every model session, persist the actual login file even if the task
-failed, provided authentication was restored. Always clean up afterward. Use the
-existing persistence and cleanup steps. This includes read-only reviews. A review
-followed by repair saves after each session. Persistence reports saved, unchanged,
-failed or not attempted. The CLI environment receives neither the PAT nor the
-publication token. Hosting credentials exist only in the publication step.
+The pinned CLI runs in a fresh workspace with no access to host Git metadata, workflow runner command files, login credentials, or publication tokens. Write sessions can use only the permitted dependency and browser destinations and localhost. Review uses read-only filesystem access and no command networking. Workflow, instruction, credential, package-script, symlink, and test configuration changes require maintainer handling. Model execution expires after 12 minutes. Run artifacts retain redacted evidence for seven days.
 
-Every credential-using job shares `codex-login`, with no active cancellation and
-`queue: max`. Before restoration, migrated workflows compare the run creation time
-with the secret update time, including timestamp equality. A stale queued snapshot
-redispatches the same purpose-specific workflow, at most 12 times, before reserving
-an execution attempt. This is credential recovery, not a worker or CI dispatch.
+## Manual recovery and measurement
 
-**Untouched tutorial limitation:** `run-codex.yml` and the published blog are
-unchanged. GitHub captures repository secrets when a run is queued. Another
-workflow can refresh the shared login while the tutorial waits, leaving it with
-an older copy. A shared concurrency lock prevents simultaneous execution but does
-not update that queued copy. Sharing credentials therefore does not completely
-solve authentication for the tutorial. Start tutorial experiments only when the
-shared queue is idle. The tutorial also retains its existing queue behavior.
-No additional framework works around the untouched workflow.
+- Use the native PR run’s **Re-run jobs** for required validation. If the base branch has advanced, use **Update branch** to trigger new native validation. A diagnostic workflow dispatch does not substitute for the native PR check.
+- When a verified branch exists and PR creation was interrupted, dispatch the originating issue or deployment task. It can recover the branch when its commit and tree match the trusted publication record.
+- Fork PRs receive native validation. After it passes, a maintainer dispatches the independent review for the exact revision.
+- For a manual review, dispatch **PR review and repair** with `task=review`, `pr_number`, the current `expected_head_sha`, and its native `checks_run_id`. The worker can look up the exact native run when the run ID is omitted.
+- For CI repair, use `task=ci-repair` with `pr_number`, `expected_head_sha` and the failed native `checks_run_id`. For review repair, use `task=review-repair` with the PR, exact revision, and the numeric run ID of the current review as `review_id`. Use `reset_repair_budget=true` for an authorized additional attempt on new evidence.
+- For deployment investigation, supply `failed_release_run_id`, `release_attempt`, and `build_run_id`. Investigation cannot rerun a deployment. Leave `login_retry_count` at zero and `budget_reset_run_id` blank for normal requests.
+- Run `node --test .github/scripts/tasks/*.test.mjs` under Node 24 and `ruby .github/scripts/tasks/workflow-checks.rb` for automation changes. Run `node .github/scripts/tasks/follow-up-report.mjs 70` with authenticated GitHub CLI to record follow-up job count and runner minutes. The PR #70 baseline is 16 completed follow-up jobs and 27.5 runner minutes before PR checks.
 
-Do not share this login with another machine or repository. If refresh succeeds
-but write-back fails, stop queued work, fix PAT access, obtain a new dedicated
-login and reseed the raw secret. Hard cancellation or runner loss can prevent
-write-back even with always-run persistence. Weekly tutorial maintenance is an
-opportunity to refresh, not a guarantee of permanent validity.
-
-## Native execution
-
-The CLI version is `0.169.0`, defined once in `scripts/tasks/execution.mjs` and used
-by installation and execution version checks. Only Issue tasks, PR review and
-repair, and Deployment investigation install it. Accepted default-branch code
-generates the TOML settings outside the proposed workspace. The native CLI receives those settings
-explicitly and ignores ambient user configuration and execution rules.
-
-Implementation, repair and deployment investigation can edit the project and
-use the native network proxy for the listed package/browser download destinations
-and localhost tests. Review uses native read-only filesystem access and command
-networking disabled. Read-only restricts writes; it does not necessarily prevent
-commands or repository code from executing. There is no custom read/search API.
-
-The workspace is an independent Git repository containing the selected revision
-and, for PR work, its comparison commit. The executor verifies HEAD and checks
-that Git can read the comparison diff before invoking the model. The review
-workspace also contains the ancestors of HEAD for `git log`, `git blame`, and
-`git show`. Reviewers can inspect `refs/review/base` and `HEAD` when supplied
-patch excerpts are truncated. The workspace has its own Git config and objects.
-
-Authentication, the original checkout's Git metadata, execution configuration,
-workflow command files, process credential paths and privileged sockets remain
-unavailable to project commands. Publication happens later through accepted helpers with a separate Git
-index, hooks disabled, checked paths and an atomic expected-head push. Workflow,
-instruction, credential, symlink, package-script and test-configuration changes
-require human handling. Native settings do not use managed enterprise policies,
-requirements.toml deployment or unrestricted-access fallbacks.
-
-Each invocation gets a clean environment, fresh conversation, separate temporary
-session and task-specific permissions. Existing bounded summaries supply context;
-implementation conversations are never resumed for review. CLI execution lasts
-at most 12 minutes, single-task jobs 25 minutes, and combined review/repair jobs
-40 minutes. Artifacts retain sanitized results and execution metadata for seven
-days, without authentication, arbitrary stderr or full transcripts.
-
-## State and repairs
-
-Authenticated GitHub Actions bot comments and reviews retain task history. Legacy
-state markers are read for compatibility. Copying a marker into a human comment
-does not authorize execution or reset attempt counters.
-
-Issue implementation is deduplicated by issue/existing branch PR, completed reviews
-by head, CI repairs by run/attempt and cycle, and deployment investigation by source
-run/attempt. Incomplete reviews remain incomplete and retryable. A repair reserves
-one of three shared attempts before execution. Bot commits preserve the cycle;
-a new verified human revision or explicit maintainer reset can start another.
-CI and review findings share the budget. Every targeted finding is independently
-verified. Application repairs require passing regression coverage; documentation
-fixes verify the corrected claims or links without artificial code tests.
-
-The current head is checked again immediately before execution and publication.
-Forks receive read-only reviews. Protected/default branches are never repaired
-directly. Hosting, credential and infrastructure blockers receive concrete human
-actions instead of invented code fixes or repeated attempts.
-
-## Runtime helpers
-
-The task runtime folder contains six modules and the structured response schema.
-There are no external prompt files, automation test files or fixtures.
-
-| Helper | Purpose |
-| --- | --- |
-| auth.mjs | Restore the raw login, reject stale queued copies, save changes and clean up. |
-| execution.mjs | Install the pinned CLI and run a fresh session with native permissions. |
-| tasks.mjs | Collect GitHub context, check eligibility and publish results or changes. |
-| state.mjs | Track duplicates, repair budgets, durable reservations and review records. |
-| lib.mjs | Supply shared GitHub, validation, filesystem and redaction utilities. |
-| validation.mjs | Classify complete changed-file metadata for documentation validation. |
-
-The YAML chooses which task runs. Explicit preparation commands check that task's
-inputs and eligibility. Publication emits actionable review findings; a later YAML
-step decides whether to prepare and run a separate repair. Helpers retain the
-substantial credential, GitHub and publication operations. The existing Python
-release, incident and FTP helpers remain unchanged.
-
-## Manual recovery
-
-Use the existing Run workflow forms for recovery. These are not approval commands.
-Approve held PR checks with the PR-page button. Fork reviews use manual recovery.
-
-- Issue tasks: supply `issue_number`.
-- PR review and repair: choose `task=review` and supply `pr_number`. Optionally
-  constrain it with `expected_head_sha` and a successful `checks_run_id`.
-- CI repair: choose `task=ci-repair`, supply `pr_number` and `checks_run_id`.
-  `reset_repair_budget=true` explicitly requests a new maintainer-authorized budget.
-- Review repair: choose `task=review-repair`, supply `pr_number`, `review_id`, and
-  the exact reviewed `expected_head_sha`.
-- PR checks: choose the PR branch as ref, supply `pr_number` and its exact
-  `expected_head_sha`. This reruns validation and does not approve a pending run.
-  Use the native PR run's rerun controls for its required Validate app check;
-  dispatched diagnostic jobs are not a substitute for that native check.
-- Deployment investigation: supply `failed_release_run_id`, `release_attempt`,
-  and `build_run_id`. The failed workflow and artifact revisions can differ.
-  Investigation never redeploys.
-
-Leave `login_retry_count` at zero and `budget_reset_run_id` blank. These fields
-preserve bounded stale-login recovery and the original authorized reset request.
-The same-workflow retry carries the task, revision and source identifiers forward.
-
-For example, investigate the verified historical publication failure without
-uploading anything:
-
-```sh
-gh workflow run deployment-investigation.yml --repo cerkiner/app --ref master \
-  -f failed_release_run_id=43568290275 -f release_attempt=1 -f build_run_id=43568290275
-```
-
-## Verification and rollout
-
-This learning POC intentionally omits automation test suites and fixtures. They
-are not needed to execute the workflows. Runtime result validation, permission
-checks, authenticated state, repair budgets and publication guards remain.
-The normal application build, unit suite and browser suite remain in validation.
-PR checks and App release no longer install the model CLI.
-
-Use disposable checks for Git preparation, incomplete review failures, stale
-revisions and status mapping, plus the existing application checks and workflow
-syntax validation. No permanent automation test harness is added. Report concrete
-CLI or runner limitations instead of loosening permissions. Local checks do not
-establish that a live subscription session or the complete workflow succeeds.
-
-After merge, wait for the shared login queue to drain, then open a fresh small
-issue. Verify a non-draft PR, approval when required, CI, a complete independent
-review, and the two required green results. A requested application correction
-can then exercise automatic publication after the maintainer merges it; a
-documentation-only issue does not deploy. Live success does not eliminate the
-untouched tutorial's queued-secret limitation.
-
-Only `CODEX_AUTH_JSON_B64` and `GH_PAT` become obsolete after live verification.
-Keep both replacement authentication secrets and every hosting secret.
+Verify rollout with a small app PR, a workflow PR, and a missing-evidence case. Confirm successful native checks, a single current result per PR, no model session for the missing-evidence case, and zero publication of a failed or superseded candidate.

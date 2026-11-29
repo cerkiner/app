@@ -17,13 +17,13 @@ on:
         description: Required for CI repair; optional successful check run for review
         type: string
       review_id:
-        description: Required for review repair; numeric ID of the published review
+        description: Required for review repair. Run ID shown in the current automation summary.
         type: string
       expected_head_sha:
         description: Exact PR revision; required for review repair, optional otherwise
         type: string
       reset_repair_budget:
-        description: Maintainer explicitly requests a new three-attempt repair budget
+        description: Request one additional repair with new evidence (maintainers only).
         type: boolean
         default: false
       budget_reset_run_id:
@@ -46,6 +46,10 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    outputs:
+      artifact: ${{ steps.candidate.outputs.artifact-id }}
+      digest: ${{ steps.stage_repair.outputs.digest || steps.stage_ci.outputs.digest }}
+      candidate_attempt: ${{ steps.stage_repair.outputs.attempt || steps.stage_ci.outputs.attempt }}
     permissions:
       contents: write
       issues: write
@@ -89,6 +93,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node .github/scripts/tasks/tasks.mjs prepare-review-repair
+      - name: Verify changed workflows from the accepted checkout
+        if: steps.prepare_review.outputs.trusted_check == 'true'
+        run: node .github/scripts/tasks/verification.mjs review
       - name: Restore fresh subscription login
         id: auth
         if: steps.prepare_ci.outputs.proceed == 'true' || steps.prepare_review.outputs.proceed == 'true' || steps.prepare_review.outputs.actionable_findings == 'true' || steps.prepare_requested_repair.outputs.proceed == 'true'
@@ -195,11 +202,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.CODEX_GITHUB_AUTH_PAT }}
         run: node .github/scripts/tasks/auth.mjs persist
-      - name: Publish CI repair results and any fix commit
+      - name: Stage a candidate for independent checks
+        id: stage_ci
         if: always() && steps.execute_ci.outcome == 'success' && steps.persist_ci.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node .github/scripts/tasks/tasks.mjs publish-changes
+        run: node .github/scripts/tasks/tasks.mjs stage-candidate
 
       - name: Independently review the PR in a fresh read-only session
         id: execute_review
@@ -209,12 +217,14 @@ jobs:
           TASK_INSTRUCTIONS: |
             Independently review the exact PR revision in a fresh session. Read the original
             requirements, linked issues, actual diff, relevant source, previous findings and
-            CI evidence. A passing check does not establish correctness. For documentation,
+            CI evidence. The trusted evidence includes GitHub metadata when relevant.
+            Evaluate that snapshot offline. A passing check does not establish correctness. For documentation,
             verify coherence, links, examples and claims against the current project.
 
             Verify HEAD against the supplied revision. Patch excerpts may be truncated;
             read the full comparison with git diff --no-ext-diff --no-textconv
-            refs/review/base HEAD. Report incomplete if relevant coverage is unavailable.
+            refs/review/base HEAD. Inspect refs/review/validated-base for changes on the current base
+            branch that may interact with the PR. Report incomplete if relevant coverage is unavailable.
 
             Use the native read-only configuration. Do not modify files or request write or
             network access. Commands can execute within those restrictions; record checks
@@ -379,11 +389,21 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.CODEX_GITHUB_AUTH_PAT }}
         run: node .github/scripts/tasks/auth.mjs persist
-      - name: Publish verified review fixes and explanations
+      - name: Stage a candidate for independent checks
+        id: stage_repair
         if: always() && steps.execute_repair.outcome == 'success' && steps.persist_repair.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node .github/scripts/tasks/tasks.mjs publish-changes
+        run: node .github/scripts/tasks/tasks.mjs stage-candidate
+      - name: Retain the exact staged candidate
+        id: candidate
+        if: steps.stage_ci.outputs.prepared == 'true' || steps.stage_repair.outputs.prepared == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repository-tasks/candidate.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Always remove the temporary login and sessions
         if: always()
@@ -404,3 +424,44 @@ jobs:
           path: ${{ runner.temp }}/repository-tasks/artifacts/
           retention-days: 7
           if-no-files-found: ignore
+
+  verification:
+    needs: task
+    if: needs.task.outputs.artifact != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify-changes.yml
+    with:
+      artifact: ${{ needs.task.outputs.artifact }}
+      digest: ${{ needs.task.outputs.digest }}
+      candidate_attempt: ${{ needs.task.outputs.candidate_attempt }}
+
+  publish:
+    name: Publish verified candidate
+    needs: [task, verification]
+    if: always() && needs.task.outputs.artifact != '' && (needs.verification.result == 'success' || needs.verification.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: codex-login
+      queue: max
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/publish-change
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          artifact: ${{ needs.task.outputs.artifact }}
+          digest: ${{ needs.task.outputs.digest }}
+          candidate_attempt: ${{ needs.task.outputs.candidate_attempt }}
+          receipt: ${{ needs.verification.outputs.receipt }}
+          verification: ${{ needs.verification.result }}

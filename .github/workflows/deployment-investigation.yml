@@ -49,6 +49,10 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      artifact: ${{ steps.candidate.outputs.artifact-id }}
+      digest: ${{ steps.stage.outputs.digest }}
+      candidate_attempt: ${{ steps.stage.outputs.attempt }}
     permissions:
       contents: write
       issues: write
@@ -158,12 +162,21 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.CODEX_GITHUB_AUTH_PAT }}
         run: node .github/scripts/tasks/auth.mjs persist
-      - name: Publish findings or proposed changes
-        id: publish
+      - name: Stage a candidate for independent checks
+        id: stage
         if: always() && steps.execute.outcome == 'success' && steps.persist.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node .github/scripts/tasks/tasks.mjs publish-changes
+        run: node .github/scripts/tasks/tasks.mjs stage-candidate
+      - name: Retain the exact staged candidate
+        id: candidate
+        if: steps.stage.outputs.prepared == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repository-tasks/candidate.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Remove login and temporary sessions
         if: always()
         run: node .github/scripts/tasks/auth.mjs cleanup
@@ -183,3 +196,43 @@ jobs:
           path: ${{ runner.temp }}/repository-tasks/artifacts/
           retention-days: 7
           if-no-files-found: ignore
+
+  verification:
+    needs: task
+    if: needs.task.outputs.artifact != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify-changes.yml
+    with:
+      artifact: ${{ needs.task.outputs.artifact }}
+      digest: ${{ needs.task.outputs.digest }}
+      candidate_attempt: ${{ needs.task.outputs.candidate_attempt }}
+
+  publish:
+    name: Publish verified candidate
+    needs: [task, verification]
+    if: always() && needs.task.outputs.artifact != '' && (needs.verification.result == 'success' || needs.verification.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: codex-login
+      queue: max
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/publish-change
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          artifact: ${{ needs.task.outputs.artifact }}
+          digest: ${{ needs.task.outputs.digest }}
+          candidate_attempt: ${{ needs.task.outputs.candidate_attempt }}
+          receipt: ${{ needs.verification.outputs.receipt }}
+          verification: ${{ needs.verification.result }}
