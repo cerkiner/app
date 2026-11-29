@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
-import { gh, pages, repository, integer, output, sha, save, command, WORK } from './lib.mjs';
+import { gh, pages, repository, integer, output, sha, save, command, instructionFile, WORK } from './lib.mjs';
 
 export function documentationPath(file) {
   return typeof file === 'string' && !/^src\//.test(file) &&
-    !/(?:^|\/)AGENTS\.md$/i.test(file) && (/\.md$/i.test(file) || /^(?:docs\/|LICENSE$)/.test(file));
+    !instructionFile(file) && (/\.md$/i.test(file) || /^(?:docs\/|LICENSE$)/.test(file));
 }
 export function documentationOnly(files, total) {
   return files.length > 0 && files.length === total && files.every(file =>
@@ -11,7 +11,7 @@ export function documentationOnly(files, total) {
 }
 export function automationChanged(files) {
   return files.some(({ filename, previous_filename }) => [filename, previous_filename].some(file =>
-    file === 'AGENTS.md' || /^\.github\/(?:actions|scripts|workflows)\//.test(file || '')));
+    instructionFile(file) || /^\.github\/(?:actions|scripts|workflows)\//.test(file || '')));
 }
 
 if (process.argv[1] === import.meta.filename) {

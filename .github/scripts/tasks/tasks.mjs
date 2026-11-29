@@ -65,6 +65,12 @@ function summary(task, status, { detail = '', action = '', checks = [], ...field
   return { ...record, comment_id: posted.id };
 }
 
+function ownsCurrentRepair(task) {
+  if (!current(task)) return false;
+  const record = records(commentsFor(task.repo, task.number)).findLast(item => item.kind === 'summary');
+  return record?.run_id === task.run_id && record.head_sha === task.head_sha && record.base_sha === task.base_sha;
+}
+
 function ownedIssueRecord(task) {
   if (!task.comment_id) return false;
   const current = records(commentsFor(task.repo, task.number)).find(record => record.comment_id === task.comment_id);
@@ -691,7 +697,7 @@ async function publishCandidate() {
   const state = publicationState(remoteBranch?.commit?.sha || '', task.mode === 'repair' ? task.head_sha : '', commit);
   if (task.mode === 'repair') {
     if (state === 'published') return finishRepair(task, commit, checks);
-    if (state !== 'ready' || !current(task)) return;
+    if (state !== 'ready' || !ownsCurrentRepair(task)) return;
     if (!sameRepository(prFor(task.repo, task.number), task.repo) || remoteBranch?.protected || task.branch === task.default_branch) {
       throw new Error('Branch no longer permits automated publication');
     }
@@ -757,6 +763,7 @@ function gitDates(date) {
 function rejectCandidate() {
   const candidate = readCandidate(candidateFile, process.env.CANDIDATE_DIGEST);
   if (candidate.task.repo !== repository(process.env.GITHUB_REPOSITORY)) throw new Error('Candidate belongs to another repository');
+  if (isPR(candidate.task) && !ownsCurrentRepair(candidate.task)) return;
   const receipt = JSON.parse(process.env.CANDIDATE_RECEIPT || 'null');
   const failed = [...(receipt?.checks || []), ...(receipt?.integration?.checks || [])].filter(check => check.exit !== 0);
   const setupBlocked = !receipt || failed.some(check => ['dependencies', 'browser setup'].includes(check.name));
@@ -770,7 +777,7 @@ function rejectCandidate() {
 function reportPublicationFailure() {
   const candidate = readCandidate(candidateFile, process.env.CANDIDATE_DIGEST);
   if (candidate.task.repo !== repository(process.env.GITHUB_REPOSITORY)) throw new Error('Candidate belongs to another repository');
-  if (isPR(candidate.task) && !current(candidate.task)) return;
+  if (isPR(candidate.task) && !ownsCurrentRepair(candidate.task)) return;
   const reason = existsSync(failureFile) ? json(failureFile).message : 'The verified candidate could not be published.';
   blocked(candidate.task, reason, { action: 'Check the publication job and retry it for the same candidate.' });
 }

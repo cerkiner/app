@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { currentRevision, failedBehaviorStep, normalizeFailureLog, reviewEvidence, reviewReusable } from './evidence.mjs';
 import { sha256 } from './lib.mjs';
 import { repairBudget } from './state.mjs';
+import { automationChanged, documentationOnly } from './validation.mjs';
 import { publicationState, pushArguments, recoverablePublication } from './tasks.mjs';
 import { captureCandidate, readCandidate, regressionChecks, regressionExecuted, repairMergeTree, requiredChecks, restoreCandidate, verificationValid } from './verification.mjs';
 
@@ -272,8 +273,9 @@ test('repair publication requires passing integration on its recorded base', () 
   const checks = [{ name: 'whitespace', exit: 0 }];
   const receipt = { digest, tree: head, run: 1, attempt: 1, checks };
   assert.equal(verificationValid(candidate, digest, receipt), false);
-  const integration = { base, tree: 'c'.repeat(40), checks };
+  const integration = { base, tree: 'c'.repeat(40), files: ['README.md'], checks };
   assert.equal(verificationValid(candidate, digest, { ...receipt, integration }), true);
+  assert.equal(verificationValid(candidate, digest, { ...receipt, integration: { ...integration, files: ['src/app.ts'] } }), false);
   assert.equal(verificationValid(candidate, digest, { ...receipt, integration: { ...integration, base: head } }), false);
   assert.equal(verificationValid(candidate, digest, { ...receipt, integration: { ...integration,
     checks: [{ name: 'whitespace', exit: 1 }] } }), false);
@@ -302,4 +304,11 @@ test('repair merge verification includes changes already on the base branch', t 
   assert.notEqual(integration, tree);
   assert.equal(git(['show', integration + ':README.md']), 'with repair\n');
   assert.equal(git(['show', integration + ':base.md']), 'already on base\n');
+});
+
+test('instruction overrides receive automation validation wherever they are defined', () => {
+  for (const filename of ['AGENTS.md', 'AGENTS.override.md', 'docs/AGENTS.override.md']) {
+    assert.ok(automationChanged([{ filename }]));
+    assert.equal(documentationOnly([{ filename }], 1), false);
+  }
 });

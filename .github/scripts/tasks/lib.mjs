@@ -105,11 +105,13 @@ export function safeFile(file) {
   return typeof file === 'string' && file.length < 400 && !file.startsWith('/') &&
     !file.split('/').some(p => !p || p === '.' || p === '..') && !/[\x00-\x1f\\]/.test(file);
 }
+export const instructionFile = file => /(^|\/)AGENTS(?:\.override)?\.md$/i.test(file || '');
+
 export function validateChanges(entries) {
   if (entries.length > 80) throw new Error('Change exceeds 80-file limit');
   for (const { file, mode } of entries) {
     if (!safeFile(file) || file.split('/').some(p => /^\.(?:git|github|codex|agents)(?:$|ignore$|attributes$|modules$)/.test(p)) ||
-        /(^|\/)(?:AGENTS(?:\.override)?\.md|auth\.json|\.env(?:\..*)?|[^/]+\.(?:pem|key))$/i.test(file) ||
+        instructionFile(file) || /(^|\/)(?:auth\.json|\.env(?:\..*)?|[^/]+\.(?:pem|key))$/i.test(file) ||
         /^(?:\.nvmrc|playwright\.config\.ts|src\/karma\.conf\.js|angular\.json|tsconfig[^/]*\.json)$/.test(file) ||
         !['100644', '100755', '000000'].includes(mode)) throw new Error(`Change requires human handling: ${bounded(file, 400)}`);
   }

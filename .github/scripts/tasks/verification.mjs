@@ -116,7 +116,8 @@ export function verificationValid(candidate, digest, receipt) {
     receipt.run === candidate.run && receipt.attempt === candidate.attempt &&
     checksPass(receipt.checks, required) && (candidate.task?.mode !== 'repair' ||
       (receipt.integration?.base === candidate.task.base_sha && /^[a-f0-9]{40}$/.test(receipt.integration?.tree) &&
-        checksPass(receipt.integration.checks, required)));
+        Array.isArray(receipt.integration.files) &&
+        checksPass(receipt.integration.checks, requiredChecks(receipt.integration.files, candidate.regressionFiles))));
 }
 
 function runChecks(candidate, workspace, git, { trustedReview = false } = {}) {
@@ -176,7 +177,7 @@ function runChecks(candidate, workspace, git, { trustedReview = false } = {}) {
         for (const file of accepted) {
           docker(['exec', container, 'cp', '--remove-destination', '/accepted-tests/' + file, copied + '/' + file], 30000);
         }
-        docker(['exec', container, 'node', '--test', ...accepted.map(file => copied + '/' + file)], 300000);
+        docker(['exec', container, 'node', '/accepted-tests/verify-test-results.mjs', '/accepted-tests', copied], 300000);
       })) return checks;
       if (!check('candidate automation tests', () =>
         docker(['exec', container, 'bash', '-ec', 'node --test .github/scripts/tasks/*.test.mjs'], 300000))) return checks;
@@ -241,13 +242,16 @@ export function repairMergeTree(candidate, git) {
 function verifyRepairIntegration(candidate, git, branchChecks) {
   const tree = repairMergeTree(candidate, git);
   const base = candidate.task.base_sha;
-  if (tree === candidate.tree) return { base, tree, checks: branchChecks };
+  const files = git(['diff', '--name-only', '-z', base, tree]).split('\0').filter(Boolean);
+  if (tree === candidate.tree && checksPass(branchChecks, requiredChecks(files, candidate.regressionFiles))) {
+    return { base, tree, files, checks: branchChecks };
+  }
   const workspace = path.join(WORK, 'verify-integration');
   mkdirSync(workspace, { recursive: true });
   const merged = indexGit(ROOT, workspace, path.join(WORK, 'verify-integration.index'));
   merged(['read-tree', tree]);
-  const checks = runChecks({ ...candidate, task: { ...candidate.task, head_sha: base } }, workspace, merged);
-  return { base, tree, checks };
+  const checks = runChecks({ ...candidate, files, task: { ...candidate.task, head_sha: base } }, workspace, merged);
+  return { base, tree, files, checks };
 }
 
 async function main() {
@@ -273,14 +277,14 @@ async function main() {
   }
   output('receipt', JSON.stringify(receipt));
   if (process.env.GITHUB_STEP_SUMMARY) {
-    const report = (title, checkResults) => title + '\n\n' + required.map(name => {
+    const report = (title, names, checkResults) => title + '\n\n' + names.map(name => {
       const result = checkResults.find(check => check.name === name);
       return '- ' + name + ' — ' + (result ? 'exit ' + result.exit : 'not run');
     }).join('\n') + '\n';
-    const branch = report('Tree: `' + receipt.tree + '`', checks);
+    const branch = report('Tree: `' + receipt.tree + '`', required, checks);
     const integration = receipt.integration ?
       '\n' + report('Merged with base `' + receipt.integration.base + '` as tree `' + receipt.integration.tree + '`',
-        receipt.integration.checks) : '';
+        requiredChecks(receipt.integration.files, candidate.regressionFiles), receipt.integration.checks) : '';
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Candidate verification\n\n' + branch + integration);
   }
   if (!verificationValid(candidate, digest, receipt)) throw new Error('Required candidate checks did not pass');
