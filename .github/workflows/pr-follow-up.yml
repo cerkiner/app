@@ -217,8 +217,8 @@ jobs:
             patch filenames run from 0001.patch through comparison_pages.count, with at least
             four digits. If a tool truncates output, read smaller batches or line ranges. Use
             the source checkout for surrounding context or binary assets. Report incomplete
-            if coverage remains unavailable. The supplied CI step results are executed checks.
-            Record any commands you run separately.
+            if coverage remains unavailable. Use each supplied CI step's conclusion and
+            report skipped checks as not run. Record any commands you run separately.
 
             Use the native read-only configuration. Do not modify files or request write or
             network access. Commands can execute within those restrictions; record checks

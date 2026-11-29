@@ -1,6 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { gh, pages, repository, integer, output, sha } from './lib.mjs';
 
+const reviewRuntimePaths = new Set([
+  '.nvmrc',
+  '.github/scripts/tasks/auth.mjs', '.github/scripts/tasks/execution.mjs', '.github/scripts/tasks/lib.mjs',
+  '.github/scripts/tasks/result.schema.json', '.github/scripts/tasks/review-comparison.mjs',
+  '.github/scripts/tasks/review-comparison.test.mjs', '.github/scripts/tasks/tasks.mjs', '.github/scripts/tasks/validation.mjs',
+  '.github/workflows/pr-checks.yml', '.github/workflows/pr-follow-up.yml',
+]);
+
+export function reviewRuntimeChanged(files, total) {
+  return files.length !== total || files.some(({ filename, previous_filename }) =>
+    reviewRuntimePaths.has(filename) || reviewRuntimePaths.has(previous_filename));
+}
+
 export function documentationPath(file) {
   return typeof file === 'string' && !/^src\//.test(file) &&
     !/(?:^|\/)AGENTS\.md$/i.test(file) && (/\.md$/i.test(file) || /^(?:docs\/|LICENSE$)/.test(file));
@@ -18,4 +31,5 @@ if (process.argv[1] === import.meta.filename) {
   if (!payload.pull_request && process.env.GITHUB_SHA !== pr.head.sha) throw new Error('Manual validation must run on the exact PR branch revision');
   const files = pages(`repos/${repo}/pulls/${number}/files?per_page=100`);
   output('documentation_only', String(documentationOnly(files, pr.changed_files)));
+  output('review_runtime', String(reviewRuntimeChanged(files, pr.changed_files)));
 }

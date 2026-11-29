@@ -132,7 +132,7 @@ async function runSession(kind) {
     if (task.mode === 'review') {
       context.comparison_pages = await retainReviewComparison(workspace, path.join(WORK, 'scratch', 'comparison'),
         cleanEnvironment({ GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0' }));
-      context.pr = { ...context.pr, files: context.pr.files.map(({ filename, status }) => ({ filename, status })) };
+      context.pr = { ...context.pr, files: context.pr.files?.map(({ filename, status }) => ({ filename, status })) };
       delete context.pr.diff_is_partial;
     }
     const evidence = JSON.stringify(context);

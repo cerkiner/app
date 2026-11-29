@@ -7,7 +7,7 @@ const pageSize = 6000;
 export async function retainReviewComparison(workspace, directory, env) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const child = spawn('git', ['-C', workspace, 'diff', '--no-ext-diff', '--no-textconv', '--full-index',
-    'refs/review/base', 'HEAD', '--'], { env, stdio: ['ignore', 'pipe', 'ignore'] });
+    '--ignore-submodules=none', 'refs/review/base', 'HEAD', '--'], { env, stdio: ['ignore', 'pipe', 'ignore'] });
   const succeeded = new Promise(resolve => {
     child.once('error', () => resolve(false));
     child.once('close', code => resolve(code === 0));
