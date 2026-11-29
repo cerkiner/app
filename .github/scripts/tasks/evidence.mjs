@@ -65,8 +65,8 @@ export function appChangeRequiresRegression(files) {
 }
 
 export function repairRequiresRegression(files, findings, source) {
-  const appCode = files.some(file => !documentationPath(file) && !/\.(?:spec|test)\.[^/]+$/.test(file));
-  return appCode && (source === 'ci' || findings.some(finding => !documentationPath(finding.path)));
+  return appChangeRequiresRegression(files) ||
+    (source === 'review' && appChangeRequiresRegression(findings.map(finding => finding.path)));
 }
 
 export function normalizeFailureLog(log) {

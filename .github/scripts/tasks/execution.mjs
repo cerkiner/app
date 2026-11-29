@@ -121,7 +121,7 @@ async function runSession(kind) {
     if (task.mode === 'review' && !comparison) throw new Error('Review comparison is unavailable; no model call was started.');
     const depth = task.mode === 'review' ? [] : ['--depth=1', '--update-shallow'];
     git(['-c', 'protocol.file.allow=always', 'fetch', '--quiet', '--no-tags', ...depth, ROOT,
-      ...new Set([task.head_sha, comparison].filter(Boolean))]);
+      ...new Set([task.head_sha, comparison, task.mode === 'review' ? task.base_sha : null].filter(Boolean))]);
     if (task.mode === 'review' && git(['rev-parse', '--is-shallow-repository']).trim() !== 'false') {
       throw new Error('Review history is shallow; no model call was started.');
     }
@@ -129,6 +129,7 @@ async function runSession(kind) {
     if (git(['rev-parse', 'HEAD']).trim() !== task.head_sha) throw new Error('Workspace revision verification failed.');
     if (comparison) {
       git(['update-ref', 'refs/review/base', comparison]);
+      git(['update-ref', 'refs/review/validated-base', task.base_sha]);
       git(['diff', '--no-ext-diff', '--no-textconv', '--stat=120,80,1', 'refs/review/base', 'HEAD', '--']);
     }
     writeFileSync(path.join(session, 'execution.toml'), configuration(workspace, task.mode), { mode: 0o600 });

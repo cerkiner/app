@@ -231,10 +231,12 @@ function pullRequestsForBranch(task) {
 
 function requestFromReview(task, requestId, pr) {
   const saved = task.history.findLast(record => record.kind === 'summary')?.review;
-  return saved?.run_id === requestId && saved.head_sha === task.head_sha &&
-    saved.base_sha === task.base_sha && saved.status === 'complete' &&
-    saved.requirements_snapshot === reviewRequirements(pr, linkedIssueRequirements(pr, task.repo, true)) ?
-    unresolvedFindings(saved) : [];
+  if (saved?.run_id !== requestId || saved.head_sha !== task.head_sha || saved.base_sha !== task.base_sha ||
+      saved.status !== 'complete' || saved.requirements_snapshot !== reviewRequirements(pr, linkedIssueRequirements(pr, task.repo, true))) {
+    return [];
+  }
+  task.requirements_snapshot = saved.requirements_snapshot;
+  return unresolvedFindings(saved);
 }
 
 function issueEvidence(issue, repo) {
@@ -510,6 +512,7 @@ async function prepare(kind) {
   const depth = task.mode === 'review' ? (shallow ? ['--unshallow'] : []) : ['--depth=1'];
   fetch([...depth, remote, fetchRef]);
   if (fetchRef !== task.head_sha && command('git', ['rev-parse', 'FETCH_HEAD'], { cwd: ROOT }).trim() !== task.head_sha) return;
+  if (pr && task.mode === 'review') fetch([remote, task.base_sha]);
   if (pr && task.mode !== 'review') fetch(['--depth=1', remote, task.context.pr.comparison_sha]);
   if (pr && !current(task)) return;
   rmSync(resultFile, { force: true });
@@ -584,7 +587,9 @@ function publishReview() {
   const findings = canonicalFindings(result.findings, task.context.pr.previous_structured_findings || []);
   const review = { head_sha: task.head_sha, base_sha: task.base_sha, run_id: task.run_id,
     key: task.review_key, retry_key: task.review_retry_key, inputs: task.review_inputs,
-    requirements_snapshot: task.requirements_snapshot, status: result.review_status, findings, checks: task.machine_checks };
+    requirements_snapshot: task.requirements_snapshot,
+    linked_issues: task.context.pr.linked_issues.filter(item => item.number).map(({ repository, number }) => ({ repository, number })),
+    status: result.review_status, findings, checks: task.machine_checks };
   save(path.join(ARTIFACTS, 'review-findings.json'), review);
   const significant = findings.filter(finding => finding.priority !== 'P3');
   const complete = result.review_status === 'complete';
@@ -594,7 +599,7 @@ function publishReview() {
     significant.length + ' material finding(s). ' + significant.slice(0, 2).map(finding => finding.title).join('. ');
   const posted = summary(task, clean ? 'Verified' : complete ? 'Changes needed' : 'Blocked', {
     detail, checks: task.machine_checks, review, blocker: null, blocked_evidence: !complete ? task.review_key : null,
-    ...(clean ? { repair_reservation: null } : {}),
+    pending_requirements: null, ...(clean ? { repair_reservation: null } : {}),
     action: repairAllowed || clean ? '' : complete ? 'Resolve the findings in the linked run before merging.' :
       'Supply the missing evidence described in the linked run before requesting another review.',
   });
@@ -650,8 +655,10 @@ function stagePublication() {
     });
   }
   const candidate = captureCandidate(task.head_sha);
+  const fixed = new Set(result.finding_verifications.filter(item => item.status === 'verified_fixed').map(item => item.finding_key));
+  const fixedFindings = (task.review_findings || []).filter(finding => fixed.has(finding.key));
   const regressionRequired = task.mode === 'repair' ?
-    repairRequiresRegression(candidate.files, task.review_findings || [], task.repair_source) :
+    repairRequiresRegression(candidate.files, fixedFindings, task.repair_source) :
     appChangeRequiresRegression(candidate.files);
   if (regressionRequired && !candidate.regressionFiles.length) {
     return blocked(task, 'Application change requires regression coverage in the candidate.', {
@@ -663,6 +670,7 @@ function stagePublication() {
     repo: task.repo, run_id: task.run_id, created_at: task.created_at, default_branch: task.default_branch,
     mode: task.mode, number: task.number, target: task.target, head_sha: task.head_sha, base_sha: task.base_sha,
     branch: task.branch, record: task.record, comment_id: task.comment_id, input_key: task.input_key,
+    requirements_snapshot: task.requirements_snapshot,
     request: task.mode === 'manual' ? publicText(redactor()(task.prompt)) : undefined,
   };
   const run = integer(process.env.GITHUB_RUN_ID);
@@ -733,7 +741,10 @@ async function publishCandidate() {
   if (task.mode === 'repair') {
     if (state === 'published') return finishRepair(task, commit, checks);
     if (state !== 'ready' || !ownsCurrentRepair(task)) return;
-    if (!sameRepository(prFor(task.repo, task.number), task.repo) || remoteBranch?.protected || task.branch === task.default_branch) {
+    const pr = prFor(task.repo, task.number);
+    if (task.requirements_snapshot &&
+        reviewRequirements(pr, linkedIssueRequirements(pr, task.repo, true)) !== task.requirements_snapshot) return;
+    if (!sameRepository(pr, task.repo) || remoteBranch?.protected || task.branch === task.default_branch) {
       throw new Error('Branch no longer permits automated publication');
     }
     try { command('git', pushArguments(task, commit, remote), { cwd: ROOT }); }
@@ -826,6 +837,42 @@ function reportFailure() {
   });
 }
 
+export function needsUpdatedReview(pr, summaryRecord, requirements) {
+  const review = summaryRecord?.review;
+  return review?.status === 'complete' && review.head_sha === pr.head.sha && review.base_sha === pr.base.sha &&
+    typeof review.requirements_snapshot === 'string' && review.requirements_snapshot !== requirements &&
+    summaryRecord.pending_requirements !== requirements;
+}
+
+function invalidateReviewEvidence() {
+  const repo = repository(process.env.GITHUB_REPOSITORY);
+  const event = json(process.env.GITHUB_EVENT_PATH);
+  const defaultBranch = branch(gh('repos/' + repo).default_branch);
+  const issue = event.issue?.number;
+  const targets = event.pull_request ? [prFor(repo, event.pull_request.number)] :
+    pages('repos/' + repo + '/pulls?state=open&base=' + encodeURIComponent(defaultBranch) + '&per_page=100');
+  for (const pr of targets) {
+    const task = { repo, mode: 'review', number: pr.number, run_id: integer(process.env.GITHUB_RUN_ID),
+      head_sha: pr.head.sha, base_sha: pr.base.sha, default_branch: defaultBranch };
+    if (!currentRevision(task, pr)) continue;
+    const latest = records(commentsFor(repo, pr.number)).findLast(record => record.kind === 'summary');
+    if (!latest?.review || (issue && !latest.review.linked_issues?.some(ref => ref.repository === repo && ref.number === issue))) continue;
+    const requirements = reviewRequirements(pr, linkedIssueRequirements(pr, repo, true));
+    if (!needsUpdatedReview(pr, latest, requirements)) continue;
+    reviewStatus(task, 'pending', 'The pull request requirements changed. Waiting for fresh review.');
+    const posted = summary(task, 'Waiting for review', {
+      detail: 'The pull request or linked issue requirements changed.',
+      pending_requirements: requirements, repair_reservation: null,
+    });
+    if (!posted) continue;
+    gh('repos/' + repo + '/actions/workflows/' + TASK_WORKFLOW + '/dispatches', {
+      method: 'POST', body: { ref: defaultBranch, inputs: {
+        task: 'review', pr_number: String(pr.number), expected_head_sha: pr.head.sha,
+      } },
+    });
+  }
+}
+
 function summarize() {
   if (!process.env.GITHUB_STEP_SUMMARY) return;
   const task = existsSync(taskFile) ? json(taskFile) : {};
@@ -854,6 +901,7 @@ async function main() {
   const action = process.argv[2];
   if (action?.startsWith('prepare-')) return prepare(action.slice('prepare-'.length));
   if (action === 'summary') return summarize();
+  if (action === 'invalidate-review-evidence') return invalidateReviewEvidence();
   if (action === 'reserve') return reserve();
   if (action === 'recheck') return recheck();
   if (action === 'publish-review') return publishReview();

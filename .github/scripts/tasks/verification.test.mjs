@@ -4,11 +4,11 @@ import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appChangeRequiresRegression, currentRevision, failedBehaviorStep, normalizeFailureLog, reviewEvidence, reviewReusable } from './evidence.mjs';
+import { appChangeRequiresRegression, currentRevision, failedBehaviorStep, normalizeFailureLog, repairRequiresRegression, reviewEvidence, reviewReusable } from './evidence.mjs';
 import { sha256 } from './lib.mjs';
 import { canonicalFindings, repairBudget } from './state.mjs';
 import { automationChanged, documentationOnly } from './validation.mjs';
-import { issuePublicationHistory, publicationState, pushArguments,
+import { issuePublicationHistory, needsUpdatedReview, publicationState, pushArguments,
   recoverablePublication, reviewRequirements } from './tasks.mjs';
 import { captureCandidate, readCandidate, regressionChecks, regressionExecuted, repairMergeTree, requiredChecks, restoreCandidate, verificationValid } from './verification.mjs';
 
@@ -347,4 +347,18 @@ test('an outdated finding key cannot discard a new finding on another path', () 
   assert.equal(result[0].priority, 'P2');
   assert.equal(canonicalFindings([{ title: 'Same defect', path: previous.path, previous_key: previous.key }],
     [previous])[0].key, previous.key);
+});
+
+test('a requirements edit renews review once for the current commit', () => {
+  const pr = prForTest(head);
+  const review = { status: 'complete', head_sha: head, base_sha: base, requirements_snapshot: 'before' };
+  assert.equal(needsUpdatedReview(pr, { review }, 'after'), true);
+  assert.equal(needsUpdatedReview(pr, { review }, 'before'), false);
+  assert.equal(needsUpdatedReview(pr, { review, pending_requirements: 'after' }, 'after'), false);
+  assert.equal(needsUpdatedReview(prForTest(base), { review }, 'after'), false);
+});
+
+test('a claimed fixed application finding requires regression coverage on a prose-only patch', () => {
+  assert.ok(repairRequiresRegression(['README.md'], [{ path: 'src/app/app.component.ts' }], 'review'));
+  assert.ok(!repairRequiresRegression(['README.md'], [{ path: 'README.md' }], 'review'));
 });
