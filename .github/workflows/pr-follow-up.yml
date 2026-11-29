@@ -212,9 +212,13 @@ jobs:
             CI evidence. A passing check does not establish correctness. For documentation,
             verify coherence, links, examples and claims against the current project.
 
-            Verify HEAD against the supplied revision. Patch excerpts may be truncated;
-            read the full comparison with git diff --no-ext-diff --no-textconv
-            refs/review/base HEAD. Report incomplete if relevant coverage is unavailable.
+            Verify HEAD against the supplied revision. Read the full Git comparison under
+            comparison_pages.directory in small batches within the tool output budget. The
+            patch filenames run from 0001.patch through comparison_pages.count, with at least
+            four digits. If a tool truncates output, read smaller batches or line ranges. Use
+            the source checkout for surrounding context or binary assets. Report incomplete
+            if coverage remains unavailable. The supplied CI step results are executed checks.
+            Record any commands you run separately.
 
             Use the native read-only configuration. Do not modify files or request write or
             network access. Commands can execute within those restrictions; record checks

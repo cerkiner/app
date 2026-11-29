@@ -48,6 +48,8 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || inputs.expected_head_sha }}
         run: node .github/scripts/tasks/validation.mjs
+      - name: Verify review input handling
+        run: node --test .github/scripts/tasks/review-comparison.test.mjs
       - name: Check documentation patch whitespace
         if: steps.scope.outputs.documentation_only == 'true'
         run: git diff --check HEAD^ HEAD
