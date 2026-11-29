@@ -50,7 +50,7 @@ jobs:
         run: node .github/scripts/tasks/validation.mjs
       - name: Retain native revision identity
         if: steps.scope.outputs.proof == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f3752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: native-validation-${{ github.run_attempt }}
           path: ${{ runner.temp }}/repository-tasks/validated-revision.json

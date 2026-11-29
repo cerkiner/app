@@ -10,6 +10,16 @@ Dir['.github/actions/*/action.yml'].each do |file|
   abort("Invalid action: #{file}") unless YAML.parse_file(file).root.is_a?(Psych::Nodes::Mapping)
 end
 
+pins = Hash.new { |found, action| found[action] = [] }
+(Dir['.github/workflows/*.yml'] + Dir['.github/actions/*/action.yml']).each do |file|
+  File.read(file).scan(/uses:\s+(actions\/[\w-]+)@([a-f0-9]{40})\b/).each do |action, revision|
+    pins[action] << revision
+  end
+end
+pins.each do |action, revisions|
+  abort("#{action}: use one verified pin throughout the repository") if revisions.uniq.length > 1
+end
+
 def permissions(workflow, job)
   job.fetch('permissions', workflow.fetch('permissions', {}))
 end
