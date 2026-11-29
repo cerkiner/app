@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Validate app
+    name: ${{ github.event_name == 'pull_request' && 'Validate app' || 'Diagnose app' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:

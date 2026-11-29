@@ -205,17 +205,14 @@ gh workflow run deployment-investigation.yml --repo cerkiner/app --ref master \
 
 ## Verification and rollout
 
-This learning POC intentionally omits automation test suites and fixtures. They
-are not needed to execute the workflows. Runtime result validation, permission
-checks, authenticated state, repair budgets and publication guards remain.
-The normal application build, unit suite and browser suite remain in validation.
-PR checks and App release no longer install the model CLI.
+Native validation runs `node --test .github/scripts/tasks/validation.test.mjs`
+alongside the production build, unit suite and browser suite. The revision tests
+cover stale checkouts, different PRs and bases, file scope, and status refresh.
+Manual diagnostics report **Diagnose app** on the branch revision.
 
-Use disposable checks for Git preparation, incomplete review failures, stale
-revisions and status mapping, plus the existing application checks and workflow
-syntax validation. No permanent automation test harness is added. Report concrete
-CLI or runner limitations instead of loosening permissions. Local checks do not
-establish that a live subscription session or the complete workflow succeeds.
+Use disposable hosted runs to check publication and base refresh through GitHub.
+Use the native application checks and workflow syntax validation for the current
+revision. Report CLI or runner limits with the evidence and exact revision.
 
 After merge, wait for the shared login queue to drain, then open a fresh small
 issue. Verify a non-draft PR, approval when required, CI, a complete independent

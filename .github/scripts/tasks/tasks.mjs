@@ -576,10 +576,11 @@ async function reportFailure() {
 function refreshReviewBases() {
   const repo = repository(process.env.GITHUB_REPOSITORY);
   const base = branch(gh(`repos/${repo}`).default_branch);
-  const baseSha = branchRevision(repo, base);
-  for (const pr of pages(`repos/${repo}/pulls?state=open&base=${encodeURIComponent(base)}&per_page=100`)) {
-    if (needsBaseRefresh(latestReviewStatus(repo, pr.head.sha), baseSha)) {
-      reviewStatus({ repo, number: pr.number, head_sha: pr.head.sha, base_sha: pr.base.sha,
+  for (const { number } of pages(`repos/${repo}/pulls?state=open&base=${encodeURIComponent(base)}&per_page=100`)) {
+    const pr = prFor(repo, number);
+    if (pr.state !== 'open' || pr.base.ref !== base) continue;
+    if (needsBaseRefresh(latestReviewStatus(repo, pr.head.sha), branchRevision(repo, base))) {
+      reviewStatus({ repo, number: pr.number, head_sha: pr.head.sha,
         run_id: integer(process.env.GITHUB_RUN_ID) }, 'pending', 'The base changed. Update the PR branch to run current checks.');
     }
   }
