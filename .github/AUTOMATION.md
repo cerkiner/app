@@ -48,11 +48,10 @@ Repair commits need fresh checks and review; an old green result never covers a
 new revision. Confirmed incorrect or already resolved findings can be cleared;
 blocked or unreproduced findings remain blocking.
 
-After verifying the new status live, add Independent review beside Validate app
-in the existing master ruleset, with GitHub Actions as the source. Until that
-rollout step, GitHub only enforces the existing validation requirement. COMMENT
-reviews and repair explanations remain on the PR; automation never approves or
-merges it. No new credentials or manual control forms are needed.
+The `master` ruleset requires **Validate app** and **Independent review** from
+GitHub Actions and requires an up-to-date branch. Native validation checks that
+rule before dispatching review or repair. Configure these rules before using
+the workflow in another repository. The maintainer uses GitHub’s Merge button.
 
 ## Authentication
 
@@ -137,7 +136,7 @@ state markers are read for compatibility. Copying a marker into a human comment
 does not authorize execution or reset attempt counters.
 
 Issue implementation is deduplicated by issue/existing branch PR, completed reviews
-by head, CI repairs by run/attempt and cycle, and deployment investigation by source
+by head and base, CI repairs by run/attempt and cycle, and deployment investigation by source
 run/attempt. Incomplete reviews remain incomplete and retryable. A repair reserves
 one of three shared attempts before execution. Bot commits preserve the cycle;
 a new verified human revision or explicit maintainer reset can start another.
@@ -145,15 +144,17 @@ CI and review findings share the budget. Every targeted finding is independently
 verified. Application repairs require passing regression coverage; documentation
 fixes verify the corrected claims or links without artificial code tests.
 
-The current head is checked again immediately before execution and publication.
+The current head and base are checked again before execution and publication.
+After a base-branch push, the refresh waits for the active status writer and
+marks old review checks pending. The up-to-date branch rule blocks merging
+while the refresh waits. Update the PR branch to check the new pair.
 Forks receive read-only reviews. Protected/default branches are never repaired
 directly. Hosting, credential and infrastructure blockers receive concrete human
 actions instead of invented code fixes or repeated attempts.
 
 ## Runtime helpers
 
-The task runtime folder contains six modules and the structured response schema.
-There are no external prompt files, automation test files or fixtures.
+The task runtime folder contains six modules, the response schema, and revision decision tests.
 
 | Helper | Purpose |
 | --- | --- |
@@ -162,7 +163,7 @@ There are no external prompt files, automation test files or fixtures.
 | tasks.mjs | Collect GitHub context, check eligibility and publish results or changes. |
 | state.mjs | Track duplicates, repair budgets, durable reservations and review records. |
 | lib.mjs | Supply shared GitHub, validation, filesystem and redaction utilities. |
-| validation.mjs | Classify complete changed-file metadata for documentation validation. |
+| validation.mjs | Verify the merge revision and classify changes from the tested checkout. |
 
 The YAML chooses which task runs. Explicit preparation commands check that task's
 inputs and eligibility. Publication emits actionable review findings; a later YAML
@@ -183,9 +184,9 @@ Approve held PR checks with the PR-page button. Fork reviews use manual recovery
 - Review repair: choose `task=review-repair`, supply `pr_number`, `review_id`, and
   the exact reviewed `expected_head_sha`.
 - PR checks: choose the PR branch as ref, supply `pr_number` and its exact
-  `expected_head_sha`. This reruns validation and does not approve a pending run.
-  Use the native PR run's rerun controls for its required Validate app check;
-  dispatched diagnostic jobs are not a substitute for that native check.
+  `expected_head_sha` to run diagnostics. Use the native PR run's rerun controls
+  when the tested head and base are still current. If the base advanced, use
+  **Update branch** on the PR to trigger native validation for the new pair.
 - Deployment investigation: supply `failed_release_run_id`, `release_attempt`,
   and `build_run_id`. The failed workflow and artifact revisions can differ.
   Investigation never redeploys.
@@ -204,17 +205,14 @@ gh workflow run deployment-investigation.yml --repo cerkiner/app --ref master \
 
 ## Verification and rollout
 
-This learning POC intentionally omits automation test suites and fixtures. They
-are not needed to execute the workflows. Runtime result validation, permission
-checks, authenticated state, repair budgets and publication guards remain.
-The normal application build, unit suite and browser suite remain in validation.
-PR checks and App release no longer install the model CLI.
+Native validation runs `node --test .github/scripts/tasks/validation.test.mjs`
+alongside the production build, unit suite and browser suite. The revision tests
+cover stale checkouts, different PRs and bases, file scope, and status refresh.
+Manual diagnostics report **Diagnose app** on the branch revision.
 
-Use disposable checks for Git preparation, incomplete review failures, stale
-revisions and status mapping, plus the existing application checks and workflow
-syntax validation. No permanent automation test harness is added. Report concrete
-CLI or runner limitations instead of loosening permissions. Local checks do not
-establish that a live subscription session or the complete workflow succeeds.
+Use disposable hosted runs to check publication and base refresh through GitHub.
+Use the native application checks and workflow syntax validation for the current
+revision. Report CLI or runner limits with the evidence and exact revision.
 
 After merge, wait for the shared login queue to drain, then open a fresh small
 issue. Verify a non-draft PR, approval when required, CI, a complete independent
