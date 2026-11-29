@@ -140,21 +140,25 @@ function recordReviewFindings(task, review) {
   output('actionable_findings', 'true');
 }
 
+export function issuePublicationHistory(task, history) {
+  return history.filter(record => record.kind === task.mode && (task.mode !== 'deployment' ||
+    (record.source_run === task.target && record.source_attempt === task.source_attempt)));
+}
+
 function prepareIssue(task, issue, history) {
+  const publications = issuePublicationHistory(task, history);
   task.input_key = sha256(JSON.stringify([task.head_sha, process.env.GITHUB_SHA, issue.title, issue.body,
     task.source_attempt, task.deployment?.source_build]));
-  const verificationBlocker = history.findLast(record => record.kind === task.mode && record.verification_blocker === task.input_key);
+  const verificationBlocker = publications.findLast(record => record.verification_blocker === task.input_key);
   const expired = Date.now() - Date.parse(verificationBlocker?.verification_blocked_at) >= 7 * 86400000;
   if (verificationBlocker && !expired) {
     task.skip_reason = 'Candidate verification still needs repair. Rerun the failed verification job before starting another model session.';
     save(taskFile, task);
     return false;
   }
-  if (history.some(record => record.kind === task.mode && record.status === 'complete' &&
-      record.outcome !== 'external_failure' && (task.mode !== 'deployment' ||
-      (record.source_run === task.target && record.source_attempt === task.source_attempt)))) return false;
+  if (publications.some(record => record.status === 'complete' && record.outcome !== 'external_failure')) return false;
   task.branch = task.mode === 'deployment' ? 'deployment-' + task.target + '-' + task.source_attempt : 'issue-' + issue.number;
-  const outstanding = history.findLast(record => record.kind === task.mode &&
+  const outstanding = publications.findLast(record =>
     ['started', 'publishing'].includes(record.status) && record.run_id !== task.run_id);
   if (outstanding) {
     const previousRun = gh('repos/' + task.repo + '/actions/runs/' + integer(outstanding.run_id));
@@ -164,7 +168,7 @@ function prepareIssue(task, issue, history) {
       return false;
     }
   }
-  const pending = history.findLast(record => record.kind === task.mode && record.status === 'publishing' && record.output_sha);
+  const pending = publications.findLast(record => record.status === 'publishing' && record.output_sha);
   const existing = pullRequestsForBranch(task);
   if (!existing.length && task.mode === 'issue') {
     existing.push(...pullRequestsForBranch({ ...task, branch: 'codex/issue-' + issue.number }));
@@ -251,7 +255,33 @@ function nativeIssueEvidence(pr, repo) {
   return node.closingIssuesReferences.nodes.map(issue => issueEvidence(issue, issue.repository?.nameWithOwner || repo));
 }
 
+function linkedIssueRequirements(pr, repo, includeNative) {
+  const linked = [...new Set((pr.body || '').match(/(?<![\w/])#[1-9]\d*/g) || [])].slice(0, 4);
+  let linkedIssues = linked.flatMap(ref => {
+    try {
+      const item = gh('repos/' + repo + '/issues/' + integer(ref.slice(1)));
+      if (item.pull_request) return [];
+      return [issueEvidence(item, repo)];
+    } catch (error) {
+      return error.httpStatus === 404 ? [] : [{ reference: ref, unavailable: true }];
+    }
+  });
+  if (includeNative) {
+    try {
+      const nativeIssues = nativeIssueEvidence(pr, repo);
+      linkedIssues = [...nativeIssues, ...linkedIssues.filter(issue => !nativeIssues.some(native =>
+        native.repository === repo && native.number === issue.number))];
+    } catch { linkedIssues.push({ reference: 'metadata from Development', unavailable: true }); }
+  }
+  return linkedIssues;
+}
+
+export function reviewRequirements(pr, issues) {
+  return sha256(JSON.stringify([pr.title, pr.body || '', issues]));
+}
+
 function prepareReview(task, pr, metadata, files, validation, linkedIssues) {
+  task.requirements_snapshot = reviewRequirements(pr, linkedIssues);
   let platform;
   if (automationChanged(files)) {
     try { platform = platformEvidence(task.repo, pr.base.ref, metadata); }
@@ -260,7 +290,7 @@ function prepareReview(task, pr, metadata, files, validation, linkedIssues) {
   const evidence = reviewEvidence({ pr, ...validation, files, platform,
     policy: process.env.GITHUB_SHA || pr.base.sha,
     semanticInputs: {
-      purpose: sha256(JSON.stringify([pr.title, pr.body, linkedIssues])),
+      purpose: task.requirements_snapshot,
       unavailable: linkedIssues.filter(item => item.unavailable).map(item => 'linked issue ' + item.reference),
     },
   });
@@ -454,23 +484,7 @@ async function prepare(kind) {
     task.files = files.map(file => ({ filename: file.filename, previous_filename: file.previous_filename }));
     const prior = task.history.findLast(record => record.kind === 'summary')?.review;
     const reviews = pages('repos/' + repo + '/pulls/' + pr.number + '/reviews?per_page=100');
-    const linked = [...new Set((pr.body || '').match(/(?<![\w/])#[1-9]\d*/g) || [])].slice(0, 4);
-    let linkedIssues = linked.flatMap(ref => {
-      try {
-        const item = gh('repos/' + repo + '/issues/' + integer(ref.slice(1)));
-        if (item.pull_request) return [];
-        return [issueEvidence(item, repo)];
-      } catch (error) {
-        return error.httpStatus === 404 ? [] : [{ reference: ref, unavailable: true }];
-      }
-    });
-    if (task.mode === 'review') {
-      try {
-        const nativeIssues = nativeIssueEvidence(pr, repo);
-        linkedIssues = [...nativeIssues, ...linkedIssues.filter(issue => !nativeIssues.some(native =>
-          native.repository === repo && native.number === issue.number))];
-      } catch { linkedIssues.push({ reference: 'metadata from Development', unavailable: true }); }
-    }
+    const linkedIssues = linkedIssueRequirements(pr, repo, task.mode === 'review');
     task.context.pr = { number: pr.number, title: bounded(pr.title, 500), body: bounded(pr.body, 20000), author: pr.user.login,
       base_sha: task.base_sha, linked_issues: linkedIssues,
       comparison_sha: sha(gh('repos/' + repo + '/compare/' + task.base_sha + '...' + task.head_sha).merge_base_commit?.sha),
@@ -527,7 +541,7 @@ function reserve() {
   } else if (task.mode !== 'manual') {
     task.record = { kind: task.mode, status: 'started', input_sha: task.head_sha,
       run_id: task.run_id, source_run: task.target, source_attempt: task.source_attempt, input_key: task.input_key };
-    const previous = task.history.findLast(record => record.kind === task.mode);
+    const previous = issuePublicationHistory(task, task.history).at(-1);
     const posted = comment(task.repo, task.number, task.record,
       '**Investigation in progress**\n\n[Run details](' + runUrl(task) + ')', previous?.comment_id);
     task.comment_id = posted.id;
@@ -550,7 +564,13 @@ function canRepairFindings(task, review, history) {
 
 function publishReview() {
   const task = json(taskFile);
-  if (!current(task)) return;
+  const pr = prFor(task.repo, task.number);
+  if (!currentRevision(task, pr)) return;
+  if (reviewRequirements(pr, linkedIssueRequirements(pr, task.repo, true)) !== task.requirements_snapshot) {
+    return blocked(task, 'The pull request or linked issue requirements changed during review.', {
+      action: 'Request an independent review with the updated requirements on this revision.',
+    });
+  }
   const result = validateResult(json(resultFile), 'review');
   const findings = canonicalFindings(result.findings, task.context.pr.previous_structured_findings || []);
   const review = { head_sha: task.head_sha, base_sha: task.base_sha, run_id: task.run_id,

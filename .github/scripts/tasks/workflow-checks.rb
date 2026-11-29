@@ -15,14 +15,16 @@ def workflow_yaml(file)
   document
 end
 
-workflows = Dir['.github/workflows/*.yml'].each_with_object({}) do |file, result|
+workflow_files = Dir['.github/workflows/*.{yml,yaml}']
+action_files = Dir['.github/actions/*/action.{yml,yaml}']
+workflows = workflow_files.each_with_object({}) do |file, result|
   result[file] = workflow_yaml(file)
 end
 
-Dir['.github/actions/*/action.yml'].each { |file| workflow_yaml(file) }
+action_files.each { |file| workflow_yaml(file) }
 
 pins = Hash.new { |found, action| found[action] = [] }
-(Dir['.github/workflows/*.yml'] + Dir['.github/actions/*/action.yml']).each do |file|
+(workflow_files + action_files).each do |file|
   workflow_source(file).scan(/uses:\s+(actions\/[\w-]+)@([a-f0-9]{40})\b/).each do |action, revision|
     pins[action] << revision
   end

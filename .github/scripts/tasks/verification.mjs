@@ -141,7 +141,10 @@ function runChecks(candidate, workspace, git, { trustedReview = false } = {}) {
     });
     // Candidate output is data. Prefix lines so they cannot become workflow commands.
     for (const line of ((invocation.stdout || '') + '\n' + (invocation.stderr || '')).trim().split(/\r?\n/).slice(-80)) {
-      if (line) console.log('  | ' + line.replace(/[\x00-\x1f\x7f]/g, ''));
+      if (line) {
+        const printable = line.replace(/[\x00-\x1f\x7f]/g, '').replaceAll('::', ': :').replaceAll('##[', '# #[');
+        console.log('  | ' + printable);
+      }
     }
     if (invocation.status !== 0 || invocation.error) {
       throw Object.assign(new Error('container exited ' + (invocation.status ?? 'without a result')), { exit: invocation.status ?? 1 });

@@ -8,7 +8,8 @@ import { appChangeRequiresRegression, currentRevision, failedBehaviorStep, norma
 import { sha256 } from './lib.mjs';
 import { repairBudget } from './state.mjs';
 import { automationChanged, documentationOnly } from './validation.mjs';
-import { publicationState, pushArguments, recoverablePublication } from './tasks.mjs';
+import { issuePublicationHistory, publicationState, pushArguments,
+  recoverablePublication, reviewRequirements } from './tasks.mjs';
 import { captureCandidate, readCandidate, regressionChecks, regressionExecuted, repairMergeTree, requiredChecks, restoreCandidate, verificationValid } from './verification.mjs';
 
 const head = 'a'.repeat(40);
@@ -317,4 +318,21 @@ test('app dependencies and build inputs require regression coverage', () => {
   assert.ok(appChangeRequiresRegression(['package-lock.json']));
   assert.ok(appChangeRequiresRegression(['src/app/app.component.ts']));
   assert.ok(!appChangeRequiresRegression(['README.md', 'src/app/app.component.spec.ts']));
+});
+
+test('deployment retries preserve the publication for other attempts', () => {
+  const first = { kind: 'deployment', source_run: 50, source_attempt: 1, status: 'complete' };
+  const second = { kind: 'deployment', source_run: 50, source_attempt: 2, status: 'publishing' };
+  const history = [first, second, { kind: 'issue', source_run: 50, source_attempt: 2 }];
+  assert.deepEqual(issuePublicationHistory({ mode: 'deployment', target: 50, source_attempt: 1 }, history), [first]);
+  assert.deepEqual(issuePublicationHistory({ mode: 'deployment', target: 50, source_attempt: 2 }, history), [second]);
+});
+
+test('edited linked requirements invalidate a review on an unchanged commit', () => {
+  const pr = prForTest(head);
+  const issue = { number: 5, title: 'Behavior', body: 'First requirement' };
+  const snapshot = reviewRequirements(pr, [issue]);
+  assert.notEqual(snapshot, reviewRequirements(pr, [{ ...issue, body: 'Additional requirement' }]));
+  assert.notEqual(snapshot, reviewRequirements(pr, []));
+  assert.notEqual(snapshot, reviewRequirements({ ...pr, body: 'Additional scope' }, [issue]));
 });
