@@ -183,9 +183,9 @@ Approve held PR checks with the PR-page button. Fork reviews use manual recovery
 - Review repair: choose `task=review-repair`, supply `pr_number`, `review_id`, and
   the exact reviewed `expected_head_sha`.
 - PR checks: choose the PR branch as ref, supply `pr_number` and its exact
-  `expected_head_sha`. This reruns validation and does not approve a pending run.
-  Use the native PR run's rerun controls for its required Validate app check;
-  dispatched diagnostic jobs are not a substitute for that native check.
+  `expected_head_sha` to run diagnostics. Use the native PR run's rerun controls
+  when the tested head and base are still current. If the base advanced, use
+  **Update branch** on the PR to trigger native validation for the new pair.
 - Deployment investigation: supply `failed_release_run_id`, `release_attempt`,
   and `build_run_id`. The failed workflow and artifact revisions can differ.
   Investigation never redeploys.
