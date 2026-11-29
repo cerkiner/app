@@ -1,0 +1,46 @@
+name: Publish staged change
+description: Publish only a verified candidate or record its verification failure
+inputs:
+  artifact:
+    description: Immutable candidate artifact ID
+    required: true
+  digest:
+    description: SHA-256 of the candidate
+    required: true
+  candidate_attempt:
+    description: Attempt that staged the candidate
+    required: true
+  receipt:
+    description: Check results for the candidate
+    required: false
+  verification:
+    description: Trusted verification job result
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.0.1
+      with:
+        node-version: '24'
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        artifact-ids: ${{ inputs.artifact }}
+        path: ${{ runner.temp }}/repository-tasks
+    - name: Use the verification outcome
+      shell: bash
+      env:
+        CANDIDATE_DIGEST: ${{ inputs.digest }}
+        CANDIDATE_ATTEMPT: ${{ inputs.candidate_attempt }}
+        CANDIDATE_RECEIPT: ${{ inputs.receipt }}
+        CANDIDATE_VERIFICATION: ${{ inputs.verification }}
+      run: |
+        case "$CANDIDATE_VERIFICATION" in
+          success)
+            if ! node .github/scripts/tasks/tasks.mjs publish-candidate; then
+              node .github/scripts/tasks/tasks.mjs report-publication-failure
+              exit 1
+            fi
+            ;;
+          failure) node .github/scripts/tasks/tasks.mjs reject-candidate ;;
+          *) exit 1 ;;
+        esac

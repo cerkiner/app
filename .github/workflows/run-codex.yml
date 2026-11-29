@@ -1,4 +1,4 @@
-name: Codex task
+name: Repository task request
 
 on:
   workflow_dispatch:
@@ -10,138 +10,63 @@ on:
   schedule:
     - cron: '17 9 * * 1' # Monday, 09:17 UTC; no prompt means maintenance.
 
-permissions:
-  contents: write
-  pull-requests: write
-
-# Never use the same login in two jobs at once.
-concurrency:
-  group: codex-login
-  cancel-in-progress: false
+permissions: {}
 
 jobs:
-  run:
+  request:
+    name: Start a verified coding task
+    if: inputs.prompt != '' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
     env:
-      CODEX_HOME: /tmp/codex-login
+      GH_TOKEN: ${{ github.token }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      TASK_PROMPT: ${{ inputs.prompt }}
     steps:
-      # 1. Put the selected branch and the CLI on the runner.
-      - uses: actions/checkout@v7
+      - run: |
+          jq -n --arg prompt "$TASK_PROMPT" '{prompt:$prompt}' |
+            gh workflow run issue-tasks.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH" --json
+
+  maintain:
+    name: Check subscription login
+    if: inputs.prompt == '' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    concurrency:
+      group: codex-login
+      queue: max
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Set temporary login path
+        run: echo "CODEX_HOME=$RUNNER_TEMP/subscription-login" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.0.1
         with:
           node-version: '24'
-      - run: npm install --global --ignore-scripts @openai/codex
-
-      # 2. Restore the whole login file. Keep it outside the repository.
-      - name: Restore login
+      - run: node .github/scripts/tasks/execution.mjs install
+      - name: Restore the login
+        id: login
         env:
-          CODEX_CHATGPT_AUTH_JSON: ${{ secrets.CODEX_CHATGPT_AUTH_JSON }}
+          SUBSCRIPTION_LOGIN: ${{ secrets.CODEX_CHATGPT_AUTH_JSON }}
         run: |
+          umask 077
           mkdir -p "$CODEX_HOME"
-          printf '%s' "$CODEX_CHATGPT_AUTH_JSON" > "$CODEX_HOME/auth.json"
-
-      # 3. A prompt edits code; no prompt makes a small, read-only login request.
-      - name: Run the request
-        id: request
-        env:
-          TASK_PROMPT: ${{ inputs.prompt }}
-          PR_REPORT_DIR: ${{ runner.temp }}/pr-report
-        run: |
-          access=read
-          report_args=()
-          if [ -z "$TASK_PROMPT" ]; then
-            TASK_PROMPT='Reply with the single word OK.'
-          else
-            access=write
-            echo 'coding=true' >> "$GITHUB_OUTPUT"
-            # Keep the report files outside both the checkout and the login folder.
-            mkdir -p "$PR_REPORT_DIR"
-            # Codex returns two fields: a PR title and a Markdown report.
-            cat > "$PR_REPORT_DIR/schema.json" <<'JSON'
-          {
-            "type": "object",
-            "properties": {
-              "title": { "type": "string" },
-              "body": { "type": "string" }
-            },
-            "required": ["title", "body"],
-            "additionalProperties": false
-          }
-          JSON
-            # Coding runs save the final response to a temporary file; maintenance skips this.
-            report_args=(--output-schema "$PR_REPORT_DIR/schema.json"
-                         --output-last-message "$PR_REPORT_DIR/response.json")
-          fi
-          # The tool sandbox also needs to read the installed CLI runtime.
-          cli_dir="$(npm root -g)/@openai/codex"
-          cat > "$CODEX_HOME/config.toml" <<EOF
-          cli_auth_credentials_store = "file"
-          forced_login_method = "chatgpt"
-          approval_policy = "never"
-          default_permissions = "task"
-          [features]
-          network_proxy = true
-          [permissions.task.filesystem]
-          ":minimal" = "read"
-          "$cli_dir" = "read"
-          "$GITHUB_WORKSPACE" = "$access"
-          "$GITHUB_WORKSPACE/.git" = "read"
-          "$CODEX_HOME" = "deny"
-          "$PR_REPORT_DIR" = "deny"
-          "/proc" = "deny"
-          # Permit public downloads through the proxy; narrow domains for sensitive repos.
-          [permissions.task.network]
-          enabled = true
-          [permissions.task.network.domains]
-          "*" = "allow"
-          EOF
-          # Pass the prompt as data; give the CLI no GitHub credentials.
-          {
-            printf '%s\n' "$TASK_PROMPT"
-            if [ "$access" = write ]; then
-              printf '\n%s\n' 'Complete the task above. Return a short, single-line, descriptive PR title and a Markdown body explaining what changed and why, checks actually run and their results, and anything incomplete or needing review. Never claim a check passed unless you ran it successfully.'
-            fi
-          } | env -i PATH="$PATH" HOME="$HOME" CODEX_HOME="$CODEX_HOME" \
-            codex exec "${report_args[@]}" -
-
-      # 4. Save the file Codex used, even if the request failed.
-      - name: Save login
-        if: always()
+          printf '%s' "$SUBSCRIPTION_LOGIN" > "$CODEX_HOME/auth.json"
+      - name: Check subscription availability
+        run: node .github/scripts/tasks/execution.mjs check-login
+      - name: Persist the login
+        if: always() && steps.login.outcome == 'success'
         env:
           GH_TOKEN: ${{ secrets.CODEX_GITHUB_AUTH_PAT }}
         run: |
-          jq -e '.auth_mode == "chatgpt" and .tokens.refresh_token != null' "$CODEX_HOME/auth.json" >/dev/null
+          node .github/scripts/tasks/auth.mjs validate-file
           gh secret set CODEX_CHATGPT_AUTH_JSON --repo "$GITHUB_REPOSITORY" < "$CODEX_HOME/auth.json"
-
-      # 5. Read the report and publish coding changes as a draft PR.
-      - name: Open a draft PR
-        if: ${{ !cancelled() && steps.request.outputs.coding == 'true' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TASK_RESULT: ${{ steps.request.outcome }}
-          TASK_PROMPT: ${{ inputs.prompt }}
-          PR_REPORT_DIR: ${{ runner.temp }}/pr-report
-        run: |
-          git add --all
-          if git diff --cached --quiet; then echo 'No changes to propose.'; exit 0; fi
-          # Read the PR details; use a default only if that field cannot be read.
-          title="$(jq -er '.title' "$PR_REPORT_DIR/response.json")" || title="Repository update (run $GITHUB_RUN_ID)"
-          report="$(jq -er '.body' "$PR_REPORT_DIR/response.json")" || report='Completion report unavailable. Review the changes and run logs.'
-          # Add the original request and run details without executing generated text.
-          {
-            printf '## Original request\n%s\n\n' "$TASK_PROMPT"
-            printf '## Report\n%s\n\n' "$report"
-            printf '## Workflow\nRequest outcome: **%s**\n\n' "$TASK_RESULT"
-            printf '[Actions run](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
-          } > "$PR_REPORT_DIR/body.md"
-          branch="task-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          git switch -c "$branch"
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m "$title"
-          gh auth setup-git
-          git push --set-upstream origin "$branch"
-          gh pr create --draft --base "$GITHUB_REF_NAME" --head "$branch" \
-            --title "$title" --body-file "$PR_REPORT_DIR/body.md"
+      - name: Remove the temporary login
+        if: always()
+        run: rm -rf -- "$CODEX_HOME"

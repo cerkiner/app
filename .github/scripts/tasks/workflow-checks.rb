@@ -1,0 +1,41 @@
+require 'yaml'
+
+workflows = Dir['.github/workflows/*.yml'].each_with_object({}) do |file, result|
+  document = YAML.parse_file(file)
+  abort("Invalid workflow: #{file}") unless document.root.is_a?(Psych::Nodes::Mapping)
+  result[file] = document.to_ruby
+end
+
+Dir['.github/actions/*/action.yml'].each do |file|
+  abort("Invalid action: #{file}") unless YAML.parse_file(file).root.is_a?(Psych::Nodes::Mapping)
+end
+
+def permissions(workflow, job)
+  job.fetch('permissions', workflow.fetch('permissions', {}))
+end
+
+rank = { 'none' => 0, 'read' => 1, 'write' => 2 }
+workflows.each do |file, workflow|
+  workflow.fetch('jobs').each do |name, job|
+    if job.fetch('env', {}).values.any? { |value| value.to_s.match?(/\$\{\{[^}]*\brunner\./) }
+      abort("#{file} #{name}: runner context requires a step")
+    end
+    called = job['uses']&.delete_prefix('./')
+    next unless called&.start_with?('.github/workflows/')
+
+    granted = permissions(workflow, job)
+    next if granted == 'write-all'
+
+    target = workflows.fetch(called)
+    target.fetch('jobs').each do |target_name, target_job|
+      requested = permissions(target, target_job)
+      abort("#{called} #{target_name}: declare scoped permissions") unless requested.is_a?(Hash)
+      requested.each do |scope, access|
+        allowed = granted == 'read-all' ? 'read' : granted.fetch(scope, 'none')
+        if rank.fetch(access) > rank.fetch(allowed)
+          abort("#{file} #{name}: #{called} #{target_name} requests #{scope}: #{access}, caller grants #{allowed}")
+        end
+      end
+    end
+  end
+end

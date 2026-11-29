@@ -4,7 +4,7 @@ run-name: "PR checks · #${{ github.event.pull_request.number || inputs.pr_numbe
 on:
   pull_request:
     branches: [master]
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -36,7 +36,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-          ref: ${{ github.event.pull_request.merge_commit_sha || inputs.expected_head_sha }}
+          ref: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_head_sha }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
@@ -48,9 +48,23 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || inputs.expected_head_sha }}
         run: node .github/scripts/tasks/validation.mjs
+      - name: Retain native revision identity
+        if: steps.scope.outputs.proof == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f3752f3646cd9 # v7
+        with:
+          name: native-validation-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repository-tasks/validated-revision.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Check documentation patch whitespace
         if: steps.scope.outputs.documentation_only == 'true'
         run: git diff --check HEAD^ HEAD
+      - name: Run automation tests
+        if: steps.scope.outputs.automation == 'true'
+        run: node --test .github/scripts/tasks/*.test.mjs
+      - name: Check workflow syntax
+        if: steps.scope.outputs.automation == 'true'
+        run: ruby .github/scripts/tasks/workflow-checks.rb
       - name: Install dependencies from lockfile
         if: steps.scope.outputs.documentation_only != 'true'
         run: npm ci
@@ -81,7 +95,7 @@ jobs:
   follow_up:
     name: Start review or repair
     needs: validate
-    if: always() && contains(fromJSON('["success", "failure"]'), needs.validate.result) && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: always() && contains(fromJSON('["success", "failure"]'), needs.validate.result) && github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

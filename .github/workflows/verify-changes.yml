@@ -1,0 +1,48 @@
+name: Verify staged changes
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        type: string
+        required: true
+      digest:
+        type: string
+        required: true
+      candidate_attempt:
+        type: string
+        required: true
+    outputs:
+      receipt:
+        value: ${{ jobs.verify.outputs.receipt }}
+
+permissions: {}
+
+jobs:
+  verify:
+    name: Verify exact candidate
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    permissions:
+      contents: read
+    env:
+      CANDIDATE_DIGEST: ${{ inputs.digest }}
+      CANDIDATE_ATTEMPT: ${{ inputs.candidate_attempt }}
+    outputs:
+      receipt: ${{ steps.verify.outputs.receipt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.0.1
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/repository-tasks
+      - name: Run checks outside the model session
+        id: verify
+        run: node .github/scripts/tasks/verification.mjs

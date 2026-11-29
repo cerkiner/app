@@ -31,6 +31,9 @@ function redispatch(task, retries) {
   if (task.kind === 'issue') {
     workflow = 'issue-tasks.yml';
     inputs.issue_number = String(integer(task.target));
+  } else if (task.kind === 'manual') {
+    workflow = 'issue-tasks.yml';
+    inputs.prompt = task.prompt;
   } else if (task.kind === 'deployment') {
     workflow = 'deployment-investigation.yml';
     Object.assign(inputs, { failed_release_run_id: String(integer(task.target)),
@@ -47,7 +50,14 @@ function redispatch(task, retries) {
   });
 }
 async function main() {
-  const action = process.argv[2], repo = repository(process.env.GH_REPO);
+  const action = process.argv[2];
+  if (action === 'validate-file') {
+    const credentials = process.env.CODEX_HOME;
+    if (!credentials || !path.isAbsolute(credentials)) throw new Error('Missing isolated subscription login');
+    validateAuth(json(path.join(credentials, 'auth.json')));
+    return;
+  }
+  const repo = repository(process.env.GH_REPO);
   if (action === 'restore') {
     if (!process.env.GH_TOKEN) throw new Error('CODEX_GITHUB_AUTH_PAT is missing. Configure a repository-scoped PAT with Secrets: read/write permission.');
     const task = json(path.join(WORK, 'task.json'));

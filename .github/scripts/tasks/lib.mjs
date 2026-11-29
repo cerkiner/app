@@ -4,7 +4,6 @@ import { readFileSync, writeFileSync, appendFileSync, mkdirSync } from 'node:fs'
 import path from 'node:path';
 
 export const BOT = 'github-actions[bot]';
-export const MAX_ATTEMPTS = 3;
 export const CI_WORKFLOW = 'pr-checks.yml';
 export const TASK_WORKFLOW = 'pr-follow-up.yml';
 export const AUTH_SECRET = 'CODEX_CHATGPT_AUTH_JSON';
@@ -110,7 +109,7 @@ export function validateChanges(entries) {
   if (entries.length > 80) throw new Error('Change exceeds 80-file limit');
   for (const { file, mode } of entries) {
     if (!safeFile(file) || file.split('/').some(p => /^\.(?:git|github|codex|agents)(?:$|ignore$|attributes$|modules$)/.test(p)) ||
-        /(^|\/)(?:AGENTS\.md|auth\.json|\.env(?:\..*)?|[^/]+\.(?:pem|key))$/i.test(file) ||
+        /(^|\/)(?:AGENTS(?:\.override)?\.md|auth\.json|\.env(?:\..*)?|[^/]+\.(?:pem|key))$/i.test(file) ||
         /^(?:\.nvmrc|playwright\.config\.ts|src\/karma\.conf\.js|angular\.json|tsconfig[^/]*\.json)$/.test(file) ||
         !['100644', '100755', '000000'].includes(mode)) throw new Error(`Change requires human handling: ${bounded(file, 400)}`);
   }
