@@ -32,6 +32,7 @@ jobs:
     outputs:
       validated_base: ${{ steps.scope.outputs.validated_base }}
       revision_test: ${{ steps.revision_test.outcome }}
+      branch_rules: ${{ steps.branch_rules.outcome }}
     env:
       PUPPETEER_SKIP_DOWNLOAD: 'true'
     steps:
@@ -55,6 +56,18 @@ jobs:
         id: revision_test
         if: github.event_name == 'pull_request'
         run: node --test .github/scripts/tasks/validation.test.mjs
+      - name: Verify live branch rules
+        id: branch_rules
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          strict=$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/$DEFAULT_BRANCH" --jq \
+            'any(.[]; .type == "required_status_checks" and .parameters.strict_required_status_checks_policy
+              and any(.parameters.required_status_checks[]; .context == "Validate app" and .integration_id == 15368)
+              and any(.parameters.required_status_checks[]; .context == "Independent review" and .integration_id == 15368))')
+          test "$strict" = true
       - name: Check documentation patch whitespace
         if: steps.scope.outputs.documentation_only == 'true'
         run: git diff --check HEAD^ HEAD
@@ -88,11 +101,12 @@ jobs:
   follow_up:
     name: Start review or repair
     needs: validate
-    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.validate.outputs.validated_base != '' && needs.validate.outputs.revision_test == 'success' && contains(fromJSON('["success", "failure"]'), needs.validate.result)
+    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.validate.outputs.validated_base != '' && needs.validate.outputs.revision_test == 'success' && needs.validate.outputs.branch_rules == 'success' && contains(fromJSON('["success", "failure"]'), needs.validate.result)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: write
+      contents: read
       pull-requests: read
     steps:
       - name: Start the existing trusted follow-up workflow
@@ -106,7 +120,8 @@ jobs:
           VALIDATED_BASE: ${{ needs.validate.outputs.validated_base }}
         run: |
           revision=$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER" --jq '[.head.sha, .base.sha] | join(" ")')
-          if [[ "$revision" != "$EXPECTED_SHA $VALIDATED_BASE" ]]; then
+          live_base=$(gh api "repos/$GH_REPO/commits/$DEFAULT_BRANCH" --jq '.sha')
+          if [[ "$revision" != "$EXPECTED_SHA $VALIDATED_BASE" || "$live_base" != "$VALIDATED_BASE" ]]; then
             echo '::notice::The PR head or base changed after validation. A current validation run is required.'
             exit 0
           fi

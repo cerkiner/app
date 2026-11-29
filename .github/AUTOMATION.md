@@ -48,11 +48,10 @@ Repair commits need fresh checks and review; an old green result never covers a
 new revision. Confirmed incorrect or already resolved findings can be cleared;
 blocked or unreproduced findings remain blocking.
 
-After verifying the new status live, add Independent review beside Validate app
-in the existing master ruleset, with GitHub Actions as the source. Until that
-rollout step, GitHub only enforces the existing validation requirement. COMMENT
-reviews and repair explanations remain on the PR; automation never approves or
-merges it. No new credentials or manual control forms are needed.
+The `master` ruleset requires **Validate app** and **Independent review** from
+GitHub Actions and requires an up-to-date branch. Native validation checks that
+rule before dispatching review or repair. Configure these rules before using
+the workflow in another repository. The maintainer uses GitHub’s Merge button.
 
 ## Authentication
 
@@ -137,7 +136,7 @@ state markers are read for compatibility. Copying a marker into a human comment
 does not authorize execution or reset attempt counters.
 
 Issue implementation is deduplicated by issue/existing branch PR, completed reviews
-by head, CI repairs by run/attempt and cycle, and deployment investigation by source
+by head and base, CI repairs by run/attempt and cycle, and deployment investigation by source
 run/attempt. Incomplete reviews remain incomplete and retryable. A repair reserves
 one of three shared attempts before execution. Bot commits preserve the cycle;
 a new verified human revision or explicit maintainer reset can start another.
@@ -146,8 +145,9 @@ verified. Application repairs require passing regression coverage; documentation
 fixes verify the corrected claims or links without artificial code tests.
 
 The current head and base are checked again before execution and publication.
-After a base-branch push, stale passing review checks go pending until the PR
-branch is updated and the new pair passes.
+After a base-branch push, the refresh waits for the active status writer and
+marks old review checks pending. The up-to-date branch rule blocks merging
+while the refresh waits. Update the PR branch to check the new pair.
 Forks receive read-only reviews. Protected/default branches are never repaired
 directly. Hosting, credential and infrastructure blockers receive concrete human
 actions instead of invented code fixes or repeated attempts.

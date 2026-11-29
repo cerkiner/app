@@ -6,22 +6,38 @@ import { ROOT, WORK, ARTIFACTS, CI_WORKFLOW, TASK_WORKFLOW, gh, pages, command, 
 import { repairBudget, humanRevisionAuthor, failureSignature, changedLines, canonicalFindings, actionableFindings,
   remainingFindings, repairRequestSeen, validateRepairVerification, publishedReview, previousFindings,
   latestReview, validateReviewRequest } from './state.mjs';
-import { documentationPath, matchesNativeRun, needsBaseRefresh, reviewDescription } from './validation.mjs';
+import { branchRevision, documentationPath, matchesNativeRun, needsBaseRefresh, repairHistoryForRevision,
+  reviewDescription, reviewWriteOutdated } from './validation.mjs';
 
 const taskFile = path.join(WORK, 'task.json');
 const commentsFor = (repo, n) => pages(`repos/${repo}/issues/${n}/comments?per_page=100`);
 const prFor = (repo, n) => gh(`repos/${repo}/pulls/${integer(n)}`);
 const runUrl = task => `https://github.com/${task.repo}/actions/runs/${task.run_id}`;
+function latestReviewStatus(repo, head) {
+  const checks = pages(`repos/${repo}/commits/${sha(head)}/status?per_page=100`).flatMap(page => page.statuses || []);
+  return checks.find(status => status.context === 'Independent review');
+}
+
 function reviewStatus(task, state, description) {
   if (task.base_sha) {
     const current = prFor(task.repo, task.number);
     if (current.state !== 'open' || current.head.sha !== task.head_sha || current.base.sha !== task.base_sha) return;
+    if (state === 'success' && branchRevision(task.repo, current.base.ref) !== task.base_sha) return;
   }
-  gh(`repos/${task.repo}/statuses/${sha(task.head_sha)}`, { method: 'POST', body: {
+  const endpoint = `repos/${task.repo}/statuses/${sha(task.head_sha)}`;
+  const status = gh(endpoint, { method: 'POST', body: {
     context: 'Independent review', state,
     description: state === 'success' && task.base_sha ? reviewDescription(description, task.base_sha) : description,
     target_url: runUrl(task),
   } });
+  if (state !== 'success' || !task.base_sha) return;
+  const live = prFor(task.repo, task.number);
+  if (live.head.sha !== task.head_sha || live.state !== 'open') return;
+  const base = branchRevision(task.repo, live.base.ref);
+  if (base !== task.base_sha && reviewWriteOutdated(live, base, task, status, latestReviewStatus(task.repo, task.head_sha))) {
+    gh(endpoint, { method: 'POST', body: { context: 'Independent review', state: 'pending',
+      description: 'The base changed. Update the PR branch to run current checks.', target_url: runUrl(task) } });
+  }
 }
 function reviewPasses(task, review, verifications = []) {
   const record = publishedReview(review, task.head_sha);
@@ -108,6 +124,7 @@ function verifyRun(run, repo, workflow, name) {
   if (validation.length !== 1 || !['success', 'failure', 'timed_out'].includes(validation[0].conclusion)) throw new Error('The exact validation job has not finished.');
   if (!validation[0].steps?.some(step => step.name === 'Select documentation-only validation' && step.conclusion === 'success')) return null;
   if (!validation[0].steps.some(step => step.name === 'Verify PR revision decisions' && step.conclusion === 'success')) return null;
+  if (!validation[0].steps.some(step => step.name === 'Verify live branch rules' && step.conclusion === 'success')) return null;
   return validation[0].conclusion;
 }
 
@@ -185,7 +202,10 @@ async function prepare(kind) {
   task.head_sha = sha(task.deployment?.source_sha || pr?.head.sha || gh(`repos/${repo}/commits/${encodeURIComponent(metadata.default_branch)}`).sha);
   if (pr && expectedSha && sha(expectedSha) !== task.head_sha) return;
   if (pr && (pr.state !== 'open' || pr.base.ref !== metadata.default_branch || pr.base.repo.full_name !== repo)) return;
-  if (pr) task.base_sha = sha(pr.base.sha);
+  if (pr) {
+    task.base_sha = sha(pr.base.sha);
+    if (branchRevision(repo, pr.base.ref) !== task.base_sha) return;
+  }
   if (task.mode === 'repair' && pr && !sameRepository(pr, repo)) {
     notice(task, 'Automatic repair cannot push to an external fork branch. Apply the PR review findings in the contributor repository.');
     return;
@@ -297,7 +317,7 @@ async function prepare(kind) {
       }
       const currentRecord = currentReview && publishedReview(currentReview, task.head_sha);
       const candidates = sourceReview ? task.requested_findings : actionableFindings(currentRecord?.findings || []);
-      task.review_findings = remainingFindings(history, task.budget.cycle, candidates);
+      task.review_findings = remainingFindings(repairHistoryForRevision(history, task.head_sha, task.base_sha), task.budget.cycle, candidates);
       if (sourceReview && !task.review_findings.length) return;
       task.review_ids = [...new Set([task.review_id, ...(currentRecord && task.review_findings.length ? [currentReview.id] : [])].filter(Boolean))];
       task.request_keys = [...task.review_ids.map(id => 'review:' + id), ...(ci ? ['ci:' + ci.id + ':' + ci.run_attempt] : [])];
@@ -340,7 +360,8 @@ function recheck() {
   const task = json(taskFile);
   const current = ['issue', 'deployment'].includes(task.mode) ? gh(`repos/${task.repo}/issues/${task.number}`) : prFor(task.repo, task.number);
   const valid = current.state === 'open' && (['issue', 'deployment'].includes(task.mode) ||
-    (current.head.sha === task.head_sha && current.base.sha === task.base_sha));
+    (current.head.sha === task.head_sha && current.base.sha === task.base_sha &&
+      branchRevision(task.repo, current.base.ref) === task.base_sha));
   output('current', String(valid));
   if (!valid && task.record) comment(task.repo, task.number, { ...task.record, status: 'superseded' },
     message(task, task.mode === 'repair' ? 'repair_human' : 'issue_findings', 'The revision changed or the item was closed before execution.', { next: 'Use the latest revision; this attempt will not publish changes.' }), task.comment_id);
@@ -351,7 +372,7 @@ function reserve() {
   if (task.mode === 'review') return;
   const record = task.mode === 'repair' ? {
     kind: 'repair', source: task.repair_source, status: 'reserved', cycle: task.budget.cycle, attempt: task.budget.attempt,
-    input_sha: task.head_sha, output_sha: null, ci_run_id: task.ci_run_id, ci_run_attempt: task.ci_run_attempt,
+    input_sha: task.head_sha, base_sha: task.base_sha, output_sha: null, ci_run_id: task.ci_run_id, ci_run_attempt: task.ci_run_attempt,
     review_ids: task.review_ids, finding_keys: (task.review_findings || []).map(f => f.key), request_keys: task.request_keys,
     failure_signature: task.failure_signature, run_id: task.run_id,
   } : { kind: task.mode, status: 'started', input_sha: task.head_sha, run_id: task.run_id, source_run: task.target, source_attempt: task.source_attempt };
@@ -413,7 +434,8 @@ export function pushArguments(task, commit, remote = `https://github.com/${task.
 }
 async function publishReview(task, result) {
   const pr = prFor(task.repo, task.number);
-  if (pr.head.sha !== task.head_sha || pr.base.sha !== task.base_sha || pr.state !== 'open') return;
+  if (pr.head.sha !== task.head_sha || pr.base.sha !== task.base_sha || pr.state !== 'open' ||
+      branchRevision(task.repo, pr.base.ref) !== task.base_sha) return;
   const prior = pages(`repos/${task.repo}/pulls/${task.number}/reviews?per_page=100`);
   const existing = completedReviewFor(task, prior);
   if (existing) {
@@ -430,7 +452,8 @@ async function publishReview(task, result) {
   const record = { kind: 'review', head_sha: task.head_sha, base_sha: task.base_sha, run_id: task.run_id, review_status: result.review_status,
     finding_keys: findings.map(f => f.key), findings, repair_requested: false };
   const linkedCycle = (task.history || []).filter(r => r.kind === 'repair' && (r.input_sha === task.head_sha || r.output_sha === task.head_sha)).at(-1)?.cycle || 'head-' + task.head_sha;
-  const needsRepair = remainingFindings(task.history || [], linkedCycle, actionableFindings(findings)).length > 0;
+  const reviewedHistory = repairHistoryForRevision(task.history || [], task.head_sha, task.base_sha);
+  const needsRepair = remainingFindings(reviewedHistory, linkedCycle, actionableFindings(findings)).length > 0;
   if (!needsRepair) record.repair_requested = true;
   const summary = result.review_status === 'incomplete' ? 'Review incomplete. ' + (result.unresolved[0] || 'Some relevant evidence was unavailable.') :
     significant.length ? (fresh.some(f => f.priority !== 'P3') ? significant.slice(0, 2).map(f => f.title).join('; ') : significant.length + ' previously reported significant finding(s) remain unresolved.') :
@@ -473,7 +496,8 @@ async function publish(reviewOnly) {
     task.record.finding_verifications = result.finding_verifications;
     // Recheck again before publishing even a no-change explanation.
     const pr = prFor(task.repo, task.number);
-    if (pr.state !== 'open' || pr.head.sha !== task.head_sha || pr.base.sha !== task.base_sha) {
+    if (pr.state !== 'open' || pr.head.sha !== task.head_sha || pr.base.sha !== task.base_sha ||
+        branchRevision(task.repo, pr.base.ref) !== task.base_sha) {
       comment(task.repo, task.number, { ...task.record, status: 'superseded' }, message(task, 'repair_human',
         'The PR changed during this attempt. The older revision will not be updated.', { next: 'Review the latest revision.', result }), task.comment_id);
       return;
@@ -502,7 +526,8 @@ async function publish(reviewOnly) {
   if (task.mode === 'repair') {
     const pr = prFor(task.repo, task.number), info = gh(`repos/${task.repo}/branches/${encodeURIComponent(task.branch)}`);
     if (pr.state !== 'open' || !sameRepository(pr, task.repo) || pr.head.sha !== task.head_sha ||
-        pr.base.sha !== task.base_sha || pr.head.ref !== task.branch || info.protected || task.branch === task.default_branch) {
+        pr.base.sha !== task.base_sha || pr.head.ref !== task.branch || info.protected || task.branch === task.default_branch ||
+        branchRevision(task.repo, pr.base.ref) !== task.base_sha) {
       throw new Error('PR head, base, or branch protection changed; stale changes will not be pushed');
     }
   } else {
@@ -551,10 +576,9 @@ async function reportFailure() {
 function refreshReviewBases() {
   const repo = repository(process.env.GITHUB_REPOSITORY);
   const base = branch(gh(`repos/${repo}`).default_branch);
-  const baseSha = sha(gh(`repos/${repo}/commits/${encodeURIComponent(base)}`).sha);
+  const baseSha = branchRevision(repo, base);
   for (const pr of pages(`repos/${repo}/pulls?state=open&base=${encodeURIComponent(base)}&per_page=100`)) {
-    const checks = pages(`repos/${repo}/commits/${sha(pr.head.sha)}/status?per_page=100`).flatMap(page => page.statuses || []);
-    if (needsBaseRefresh(checks.find(status => status.context === 'Independent review'), baseSha)) {
+    if (needsBaseRefresh(latestReviewStatus(repo, pr.head.sha), baseSha)) {
       reviewStatus({ repo, number: pr.number, head_sha: pr.head.sha, base_sha: pr.base.sha,
         run_id: integer(process.env.GITHUB_RUN_ID) }, 'pending', 'The base changed. Update the PR branch to run current checks.');
     }

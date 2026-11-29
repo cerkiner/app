@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkoutFiles, documentationOnly, matchesNativeMerge, matchesNativeRun, needsBaseRefresh, reviewDescription } from './validation.mjs';
+import { checkoutFiles, documentationOnly, matchesNativeMerge, matchesNativeRun, needsBaseRefresh, repairHistoryForRevision, reviewDescription,
+  reviewWriteOutdated } from './validation.mjs';
 
 const head = 'a'.repeat(40);
 const base = 'b'.repeat(40);
@@ -37,4 +38,19 @@ test('a passing status is current only for the base it names', () => {
   assert.equal(needsBaseRefresh(verified, previous), true);
   assert.equal(needsBaseRefresh({ ...verified, description: 'Earlier review' }, base), true);
   assert.equal(needsBaseRefresh({ state: 'pending' }, base), false);
+});
+
+test('a success posted during a base update is withdrawn without overwriting a newer status', () => {
+  const old = { head_sha: head, base_sha: base };
+  const live = { ...pr, state: 'open' };
+  assert.equal(reviewWriteOutdated(live, previous, old, { id: 1 }, { id: 1 }), true);
+  assert.equal(reviewWriteOutdated(live, previous, old, { id: 1 }, { id: 2 }), false);
+  assert.equal(reviewWriteOutdated({ ...live, head: { sha: previous } }, previous, old, { id: 1 }, { id: 1 }), false);
+});
+
+test('repair dispositions only apply to the head and base that were verified', () => {
+  const original = { input_sha: head, base_sha: previous };
+  const current = { input_sha: head, base_sha: base };
+  assert.deepEqual(repairHistoryForRevision([original, current], head, base), [current]);
+  assert.deepEqual(repairHistoryForRevision([current], previous, base), []);
 });
