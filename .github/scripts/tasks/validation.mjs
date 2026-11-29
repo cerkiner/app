@@ -11,6 +11,25 @@ export function matchesNativeRun(run, pr) {
     pull.number === pr.number && pull.head?.sha === pr.head.sha && pull.base?.sha === pr.base.sha));
 }
 
+export function checkoutFiles(diff) {
+  const fields = diff.split('\0');
+  const files = [];
+  for (let index = 0; index < fields.length - 1; ) {
+    const status = fields[index++];
+    const source = fields[index++];
+    files.push(/^[RC]/.test(status) ? { previous_filename: source, filename: fields[index++] } : { filename: source });
+  }
+  return files;
+}
+
+export function reviewDescription(description, base) {
+  return description.slice(0, 92) + ' Base ' + sha(base);
+}
+
+export function needsBaseRefresh(status, base) {
+  return status?.state === 'success' && !status.description?.endsWith(' Base ' + base);
+}
+
 export function documentationPath(file) {
   return typeof file === 'string' && !/^src\//.test(file) &&
     !/(?:^|\/)AGENTS\.md$/i.test(file) && (/\.md$/i.test(file) || /^(?:docs\/|LICENSE$)/.test(file));
@@ -29,7 +48,8 @@ if (process.argv[1] === import.meta.filename) {
     throw new Error('The native merge checkout does not match the current PR head and base.');
   }
   if (!payload.pull_request && process.env.GITHUB_SHA !== pr.head.sha) throw new Error('Manual validation must run on the exact PR branch revision');
-  const files = pages(`repos/${repo}/pulls/${number}/files?per_page=100`);
-  output('documentation_only', String(documentationOnly(files, pr.changed_files)));
+  const files = payload.pull_request ? checkoutFiles(command('git', ['diff', '--name-status', '-z', '-M', 'HEAD^1', 'HEAD', '--'])) :
+    pages(`repos/${repo}/pulls/${number}/files?per_page=100`);
+  output('documentation_only', String(documentationOnly(files, payload.pull_request ? files.length : pr.changed_files)));
   output('validated_base', sha(pr.base.sha));
 }

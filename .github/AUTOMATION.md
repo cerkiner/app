@@ -145,15 +145,16 @@ CI and review findings share the budget. Every targeted finding is independently
 verified. Application repairs require passing regression coverage; documentation
 fixes verify the corrected claims or links without artificial code tests.
 
-The current head is checked again immediately before execution and publication.
+The current head and base are checked again before execution and publication.
+After a base-branch push, stale passing review checks go pending until the PR
+branch is updated and the new pair passes.
 Forks receive read-only reviews. Protected/default branches are never repaired
 directly. Hosting, credential and infrastructure blockers receive concrete human
 actions instead of invented code fixes or repeated attempts.
 
 ## Runtime helpers
 
-The task runtime folder contains six modules and the structured response schema.
-There are no external prompt files, automation test files or fixtures.
+The task runtime folder contains six modules, the response schema, and revision decision tests.
 
 | Helper | Purpose |
 | --- | --- |
@@ -162,7 +163,7 @@ There are no external prompt files, automation test files or fixtures.
 | tasks.mjs | Collect GitHub context, check eligibility and publish results or changes. |
 | state.mjs | Track duplicates, repair budgets, durable reservations and review records. |
 | lib.mjs | Supply shared GitHub, validation, filesystem and redaction utilities. |
-| validation.mjs | Classify complete changed-file metadata for documentation validation. |
+| validation.mjs | Verify the merge revision and classify changes from the tested checkout. |
 
 The YAML chooses which task runs. Explicit preparation commands check that task's
 inputs and eligibility. Publication emits actionable review findings; a later YAML

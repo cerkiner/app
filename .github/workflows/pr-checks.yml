@@ -51,6 +51,10 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || inputs.expected_head_sha }}
         run: node .github/scripts/tasks/validation.mjs
+      - name: Verify PR revision decisions
+        id: revision_test
+        if: github.event_name == 'pull_request'
+        run: node --test .github/scripts/tasks/validation.test.mjs
       - name: Check documentation patch whitespace
         if: steps.scope.outputs.documentation_only == 'true'
         run: git diff --check HEAD^ HEAD
@@ -72,10 +76,6 @@ jobs:
       - name: Check production rendering and interactions
         if: steps.scope.outputs.documentation_only != 'true'
         run: npm run e2e
-      - name: Verify PR revision decisions
-        id: revision_test
-        if: always() && !cancelled() && github.event_name == 'pull_request' && steps.scope.outcome == 'success'
-        run: node --test .github/scripts/tasks/validation.test.mjs
       - name: Retain browser failure diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

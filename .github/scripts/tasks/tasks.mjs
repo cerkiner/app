@@ -6,7 +6,7 @@ import { ROOT, WORK, ARTIFACTS, CI_WORKFLOW, TASK_WORKFLOW, gh, pages, command, 
 import { repairBudget, humanRevisionAuthor, failureSignature, changedLines, canonicalFindings, actionableFindings,
   remainingFindings, repairRequestSeen, validateRepairVerification, publishedReview, previousFindings,
   latestReview, validateReviewRequest } from './state.mjs';
-import { documentationPath, matchesNativeRun } from './validation.mjs';
+import { documentationPath, matchesNativeRun, needsBaseRefresh, reviewDescription } from './validation.mjs';
 
 const taskFile = path.join(WORK, 'task.json');
 const commentsFor = (repo, n) => pages(`repos/${repo}/issues/${n}/comments?per_page=100`);
@@ -18,7 +18,9 @@ function reviewStatus(task, state, description) {
     if (current.state !== 'open' || current.head.sha !== task.head_sha || current.base.sha !== task.base_sha) return;
   }
   gh(`repos/${task.repo}/statuses/${sha(task.head_sha)}`, { method: 'POST', body: {
-    context: 'Independent review', state, description, target_url: runUrl(task),
+    context: 'Independent review', state,
+    description: state === 'success' && task.base_sha ? reviewDescription(description, task.base_sha) : description,
+    target_url: runUrl(task),
   } });
 }
 function reviewPasses(task, review, verifications = []) {
@@ -105,7 +107,7 @@ function verifyRun(run, repo, workflow, name) {
   const validation = jobs.filter(job => job.name === 'Validate app');
   if (validation.length !== 1 || !['success', 'failure', 'timed_out'].includes(validation[0].conclusion)) throw new Error('The exact validation job has not finished.');
   if (!validation[0].steps?.some(step => step.name === 'Select documentation-only validation' && step.conclusion === 'success')) return null;
-  if (validation[0].steps.some(step => step.name === 'Verify PR revision decisions' && step.conclusion !== 'success')) return null;
+  if (!validation[0].steps.some(step => step.name === 'Verify PR revision decisions' && step.conclusion === 'success')) return null;
   return validation[0].conclusion;
 }
 
@@ -546,6 +548,19 @@ async function reportFailure() {
   if (task.record) comment(task.repo, task.number, { ...task.record, status: 'failed' }, body, task.comment_id);
   else notice(task, reason, 'automation-error');
 }
+function refreshReviewBases() {
+  const repo = repository(process.env.GITHUB_REPOSITORY);
+  const base = branch(gh(`repos/${repo}`).default_branch);
+  const baseSha = sha(gh(`repos/${repo}/commits/${encodeURIComponent(base)}`).sha);
+  for (const pr of pages(`repos/${repo}/pulls?state=open&base=${encodeURIComponent(base)}&per_page=100`)) {
+    const checks = pages(`repos/${repo}/commits/${sha(pr.head.sha)}/status?per_page=100`).flatMap(page => page.statuses || []);
+    if (needsBaseRefresh(checks.find(status => status.context === 'Independent review'), baseSha)) {
+      reviewStatus({ repo, number: pr.number, head_sha: pr.head.sha, base_sha: pr.base.sha,
+        run_id: integer(process.env.GITHUB_RUN_ID) }, 'pending', 'The base changed. Update the PR branch to run current checks.');
+    }
+  }
+}
+
 async function main() {
   if (process.env.GITHUB_SERVER_URL && process.env.GITHUB_SERVER_URL !== 'https://github.com') throw new Error('Only github.com is configured');
   const action = process.argv[2];
@@ -579,6 +594,7 @@ async function main() {
   if (action === 'prepare-deployment') return prepare('deployment');
   if (action === 'reserve') return reserve();
   if (action === 'recheck') return recheck();
+  if (action === 'refresh-review-bases') return refreshReviewBases();
   if (action === 'publish-review') return publish(true);
   if (action === 'publish-changes') return publish(false);
   if (action === 'report-failure') return reportFailure();

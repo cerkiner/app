@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { matchesNativeMerge, matchesNativeRun } from './validation.mjs';
+import { checkoutFiles, documentationOnly, matchesNativeMerge, matchesNativeRun, needsBaseRefresh, reviewDescription } from './validation.mjs';
 
 const head = 'a'.repeat(40);
 const base = 'b'.repeat(40);
@@ -22,4 +22,19 @@ test('follow-up only accepts native validation for the current PR and revisions'
   assert.equal(matchesNativeRun(run, { ...pr, head: { sha: previous } }), false);
   assert.equal(matchesNativeRun(run, { ...pr, base: { sha: previous } }), false);
   assert.equal(matchesNativeRun({ ...run, pull_requests: [] }, pr), false);
+});
+
+test('scope comes from the tested tree and retains rename sources', () => {
+  assert.ok(documentationOnly(checkoutFiles('M\0README.md\0'), 1));
+  const files = checkoutFiles('M\0README.md\0R100\0src/tool.ts\0docs/tool.ts\0');
+  assert.deepEqual(files, [{ filename: 'README.md' }, { previous_filename: 'src/tool.ts', filename: 'docs/tool.ts' }]);
+  assert.equal(documentationOnly(files, files.length), false);
+});
+
+test('a passing status is current only for the base it names', () => {
+  const verified = { state: 'success', description: reviewDescription('Verified revision.', base) };
+  assert.equal(needsBaseRefresh(verified, base), false);
+  assert.equal(needsBaseRefresh(verified, previous), true);
+  assert.equal(needsBaseRefresh({ ...verified, description: 'Earlier review' }, base), true);
+  assert.equal(needsBaseRefresh({ state: 'pending' }, base), false);
 });
