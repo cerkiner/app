@@ -507,6 +507,7 @@ function publishIssue(task, issue, result) {
     }
     const commit = buildCommit(task, result);
     if (!commit) {
+      if (!issueStillAdmitted(task)) return;
       comment(task.repo, task.number, { ...task.record, status: 'complete', outcome: 'no_change' },
         message(task, 'issue_findings', 'Implementation produced no changes to publish.', { result }), task.comment_id);
       return;
