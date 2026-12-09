@@ -3,7 +3,7 @@ run-name: "Issue task · #${{ inputs.issue_number || github.event.issue.number }
 
 on:
   issues:
-    types: [opened]
+    types: [opened, labeled]
   workflow_dispatch:
     inputs:
       issue_number:
@@ -20,7 +20,9 @@ permissions: {}
 jobs:
   task:
     name: Issue task
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name != 'issues' || github.event.action == 'opened' || github.event.label.name == 'factory-ready')
     concurrency:
       group: codex-login
       queue: max
@@ -28,9 +30,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
-      contents: write
+      contents: read
       issues: write
-      pull-requests: write
+      pull-requests: read
       actions: write
     env:
       GH_REPO: ${{ github.repository }}
@@ -49,6 +51,7 @@ jobs:
         id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
+          TASK_PUBLISHER_CONFIGURED: ${{ vars.FACTORY_APP_CLIENT_ID != '' && secrets.FACTORY_APP_PRIVATE_KEY != '' }}
         run: node .github/scripts/tasks/tasks.mjs prepare-issue
       - name: Restore fresh subscription login
         id: auth
@@ -125,17 +128,30 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.CODEX_GITHUB_AUTH_PAT }}
         run: node .github/scripts/tasks/auth.mjs persist
+      - name: Create the repository publication token
+        id: publisher
+        if: >-
+          !cancelled() && (steps.prepare.outputs.resume_publication == 'true' ||
+          (steps.execute.outcome == 'success' && steps.persist.outcome == 'success'))
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.FACTORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
       - name: Publish findings or proposed changes
         id: publish
-        if: always() && steps.execute.outcome == 'success' && steps.persist.outcome == 'success'
+        if: steps.publisher.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
+          TASK_PUBLICATION_TOKEN: ${{ steps.publisher.outputs.token }}
+          TASK_PUBLICATION_APP: ${{ steps.publisher.outputs.app-slug }}
         run: node .github/scripts/tasks/tasks.mjs publish-changes
       - name: Remove login and temporary sessions
         if: always()
         run: node .github/scripts/tasks/auth.mjs cleanup
       - name: Report an incomplete task
-        if: failure() && (steps.prepare.outputs.proceed == 'true')
+        if: failure() && (steps.prepare.outputs.proceed == 'true' || steps.prepare.outputs.resume_publication == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
         run: node .github/scripts/tasks/tasks.mjs report-failure

@@ -7,6 +7,9 @@ import { repairBudget, humanRevisionAuthor, failureSignature, changedLines, cano
   remainingFindings, repairRequestSeen, validateRepairVerification, publishedReview, previousFindings,
   latestReview, validateReviewRequest } from './state.mjs';
 import { documentationPath } from './validation.mjs';
+import { issueAdmitted } from './issue-intake.mjs';
+import { factoryIssueBranch, factoryIssueNumber, factoryPublisherLogin, pendingIssuePublication,
+  factoryPullMatches, factoryBranchHead, issueBranchPulls, publishFactoryPull } from './issue-publication.mjs';
 
 const taskFile = path.join(WORK, 'task.json');
 const commentsFor = (repo, n) => pages(`repos/${repo}/issues/${n}/comments?per_page=100`);
@@ -135,7 +138,7 @@ async function prepare(kind) {
   if (kind === 'issue') {
     task.target = integer(process.env.TASK_ISSUE_NUMBER);
     issue = gh(`repos/${repo}/issues/${task.target}`);
-    if (issue.pull_request || issue.state !== 'open') return;
+    if (!issueAdmitted(repo, issue)) return;
   } else if (kind === 'deployment') {
     task.target = integer(process.env.TASK_RELEASE_RUN_ID);
     const context = json(path.join(WORK, 'deployment-context.json'));
@@ -177,6 +180,19 @@ async function prepare(kind) {
   if (process.env.CODEX_AUTOMATION_ENABLED === 'false') { notice(task, 'Codex automation is disabled by the repository CODEX_AUTOMATION_ENABLED variable.'); return; }
   const comments = commentsFor(repo, task.number), history = records(comments);
   const origin = pr && recordFrom(pr);
+  const factoryIssue = pr && sameRepository(pr, repo) && factoryIssueNumber(pr.head.ref);
+  if (factoryIssue && task.mode === 'repair') {
+    reviewStatus(task, 'failure', 'Factory repairs are not enabled in this rollout.');
+    return;
+  }
+  if (factoryIssue && task.mode === 'review') {
+    const source = records(commentsFor(repo, factoryIssue));
+    if (!source.some(record => record.kind === 'issue' && record.status === 'complete' && record.pr === pr.number &&
+      factoryPullMatches(pr, { repo, branch: pr.head.ref }, record))) {
+      notice(task, 'The factory issue publication is not recorded. Finish issue publication before retrying review.', 'publication-pending');
+      return;
+    }
+  }
   if (task.mode === 'review' && origin?.kind === 'origin') {
     const source = records(commentsFor(repo, integer(origin.issue)));
     if (!source.some(record => ['issue', 'deployment'].includes(record.kind) && record.status === 'complete' && record.run_id === origin.run_id && record.pr === pr.number)) {
@@ -189,12 +205,34 @@ async function prepare(kind) {
     previous_attempts: history.filter(r => ['repair', 'issue', 'deployment'].includes(r.kind)).slice(-3).map(r => ({ kind: r.kind, source: r.source, cycle: r.cycle, attempt: r.attempt, input_sha: r.input_sha, output_sha: r.output_sha, summary: r.summary, finding_verifications: (r.finding_verifications || []).map(v => ({ ...v, explanation: bounded(v.explanation, 300) })) })) };
   if (issue) {
     if (history.some(r => r.kind === task.mode && r.status === 'complete' && r.outcome !== 'external_failure' && (task.mode !== 'deployment' || (r.source_run === task.target && r.source_attempt === task.source_attempt)))) return;
-    task.branch = task.mode === 'deployment' ? `deployment-${task.target}-${task.source_attempt}` : `issue-${issue.number}`;
-    let existing = gh(`repos/${repo}/pulls?state=all&head=${encodeURIComponent(repo.split('/')[0] + ':' + task.branch)}&per_page=100`);
-    if (!existing.length && task.mode === 'issue') existing = gh(`repos/${repo}/pulls?state=all&head=${encodeURIComponent(repo.split('/')[0] + ':codex/issue-' + issue.number)}&per_page=100`);
+    task.branch = task.mode === 'deployment' ? `deployment-${task.target}-${task.source_attempt}` : factoryIssueBranch(issue.number);
+    let existing = issueBranchPulls(task);
+    if (task.mode === 'issue') {
+      const record = pendingIssuePublication(history);
+      const branchHead = factoryBranchHead(task);
+      if (existing.length || branchHead) {
+        if (!record || record.publication.base !== task.default_branch ||
+          (existing.length ? existing.length !== 1 || !factoryPullMatches(existing[0], task, record) ||
+            existing[0].head.sha !== record.output_sha : branchHead !== record.output_sha)) {
+          throw new Error('The existing factory branch or pull request does not match a recorded publication');
+        }
+        if (process.env.TASK_PUBLISHER_CONFIGURED !== 'true') {
+          throw new Error('Configure the factory publication App before resuming issue publication');
+        }
+        Object.assign(task, { record, comment_id: record.comment_id, resume_publication: true });
+        save(taskFile, task);
+        output('resume_publication', 'true');
+        return;
+      }
+      existing = issueBranchPulls({ ...task, branch: `issue-${issue.number}` });
+      if (!existing.length) existing = issueBranchPulls({ ...task, branch: `codex/issue-${issue.number}` });
+    }
     if (existing.length) {
       comment(repo, issue.number, { kind: task.mode, source_run: task.target, source_attempt: task.source_attempt, status: 'complete', pr: existing[0].number, run_id: task.run_id }, message(task, 'issue_pr', 'This issue already has a prepared pull request.', { pr: existing[0].number, next: 'Continue review on the existing PR.' }));
       return;
+    }
+    if (task.mode === 'issue' && process.env.TASK_PUBLISHER_CONFIGURED !== 'true') {
+      throw new Error('Configure the factory publication App before starting issue implementation');
     }
     if (task.deployment) task.context.deployment = task.deployment;
     task.context.issue = { number: issue.number, title: bounded(issue.title, 500), body: bounded(issue.body, 16000), author: issue.user.login };
@@ -208,7 +246,7 @@ async function prepare(kind) {
         reviewStatus(task, reviewPasses(task, existingReview) ? 'success' : 'failure', 'Existing independent review and verified resolutions apply to this revision.');
         task.skip_reason = 'This revision already has a completed independent review.';
         save(taskFile, task);
-        if (actionableFindings(record.findings).length) recordReviewFindings({ target: pr.number, head: task.head_sha, source: 'review', review_id: existingReview.id });
+        if (!factoryIssue && actionableFindings(record.findings).length) recordReviewFindings({ target: pr.number, head: task.head_sha, source: 'review', review_id: existingReview.id });
         return;
       }
     }
@@ -218,10 +256,19 @@ async function prepare(kind) {
     task.previous_findings = reviews.map(recordFrom).filter(Boolean).flatMap(r => r.finding_keys || []);
     task.previous_structured_findings = previousFindings(reviews);
     const commits = pages(`repos/${repo}/pulls/${pr.number}/commits?per_page=100`);
-    const linked = [...new Set((pr.body || '').match(/(?<![\w/])#\d+/g) || [])].slice(0, 4);
+    const linked = [...new Set([
+      ...(factoryIssue ? [`#${factoryIssue}`] : []),
+      ...((pr.body || '').match(/(?<![\w/])#\d+/g) || []),
+    ])].slice(0, 4);
     const linkedIssues = linked.flatMap(ref => {
-      try { const i = gh(`repos/${repo}/issues/${integer(ref.slice(1))}`); return [{ number: i.number, title: bounded(i.title, 500), body: bounded(i.body, 2000) }]; }
-      catch { return [{ reference: ref, unavailable: true }]; }
+      try {
+        const number = integer(ref.slice(1));
+        const i = gh(`repos/${repo}/issues/${number}`);
+        return [{ number: i.number, title: bounded(i.title, 500), body: bounded(i.body, number === factoryIssue ? 16000 : 2000) }];
+      } catch {
+        if (factoryIssue && ref === `#${factoryIssue}`) throw new Error('The originating factory issue could not be read for review');
+        return [{ reference: ref, unavailable: true }];
+      }
     });
     let remaining = 22000;
     task.context.pr = { number: pr.number, title: bounded(pr.title, 500), body: bounded(pr.body, 5000), author: pr.user.login,
@@ -321,10 +368,13 @@ async function prepare(kind) {
 function recheck() {
   const task = json(taskFile);
   const current = ['issue', 'deployment'].includes(task.mode) ? gh(`repos/${task.repo}/issues/${task.number}`) : prFor(task.repo, task.number);
-  const valid = current.state === 'open' && (['issue', 'deployment'].includes(task.mode) || current.head.sha === task.head_sha);
+  const valid = task.mode === 'issue' ? issueAdmitted(task.repo, current) :
+    current.state === 'open' && (task.mode === 'deployment' || current.head.sha === task.head_sha);
   output('current', String(valid));
+  const reason = task.mode === 'issue' ? 'Issue eligibility changed before execution.' :
+    'The revision changed or the item was closed before execution.';
   if (!valid && task.record) comment(task.repo, task.number, { ...task.record, status: 'superseded' },
-    message(task, task.mode === 'repair' ? 'repair_human' : 'issue_findings', 'The revision changed or the item was closed before execution.', { next: 'Use the latest revision; this attempt will not publish changes.' }), task.comment_id);
+    message(task, task.mode === 'repair' ? 'repair_human' : 'issue_findings', reason, { next: 'Use the latest revision; this attempt will not publish changes.' }), task.comment_id);
 }
 function reserve() {
   const task = json(taskFile);
@@ -400,7 +450,7 @@ async function publishReview(task, result) {
   if (existing) {
     const record = publishedReview(existing, task.head_sha);
     reviewStatus(task, reviewPasses(task, existing) ? 'success' : 'failure', 'Existing independent review and verified resolutions apply to this revision.');
-    if (record && actionableFindings(record.findings).length) recordReviewFindings({ target: task.number, head: task.head_sha, source: 'review', review_id: existing.id });
+    if (record && !factoryIssueNumber(task.branch) && actionableFindings(record.findings).length) recordReviewFindings({ target: task.number, head: task.head_sha, source: 'review', review_id: existing.id });
     return;
   }
   const findings = canonicalFindings(result.findings, task.previous_structured_findings || []);
@@ -411,7 +461,8 @@ async function publishReview(task, result) {
   const record = { kind: 'review', head_sha: task.head_sha, run_id: task.run_id, review_status: result.review_status,
     finding_keys: findings.map(f => f.key), findings, repair_requested: false };
   const linkedCycle = (task.history || []).filter(r => r.kind === 'repair' && (r.input_sha === task.head_sha || r.output_sha === task.head_sha)).at(-1)?.cycle || 'head-' + task.head_sha;
-  const needsRepair = remainingFindings(task.history || [], linkedCycle, actionableFindings(findings)).length > 0;
+  const needsRepair = !factoryIssueNumber(task.branch) &&
+    remainingFindings(task.history || [], linkedCycle, actionableFindings(findings)).length > 0;
   if (!needsRepair) record.repair_requested = true;
   const summary = result.review_status === 'incomplete' ? 'Review incomplete. ' + (result.unresolved[0] || 'Some relevant evidence was unavailable.') :
     significant.length ? (fresh.some(f => f.priority !== 'P3') ? significant.slice(0, 2).map(f => f.title).join('; ') : significant.length + ' previously reported significant finding(s) remain unresolved.') :
@@ -434,9 +485,67 @@ async function publishReview(task, result) {
   if (result.review_status === 'incomplete') throw new Error('Independent review incomplete: ' + bounded(result.unresolved[0], 1200));
   if (needsRepair) recordReviewFindings({ target: task.number, head: task.head_sha, review_id: integer(created.id) });
 }
+function issueStillAdmitted(task) {
+  const issue = gh(`repos/${task.repo}/issues/${task.number}`);
+  if (issueAdmitted(task.repo, issue)) return issue;
+  const record = { ...task.record, status: 'superseded' };
+  comment(task.repo, task.number, record, 'Issue eligibility changed before publication.', task.comment_id);
+  return null;
+}
+
+function publishIssue(task, issue, result) {
+  const token = process.env.TASK_PUBLICATION_TOKEN;
+  const appSlug = process.env.TASK_PUBLICATION_APP;
+  if (!token) throw new Error('Factory issue publication requires the GitHub App installation token');
+
+  if (!task.resume_publication) {
+    const liveBase = gh(`repos/${task.repo}/commits/${encodeURIComponent(task.default_branch)}`);
+    if (sha(liveBase.sha) !== task.head_sha) {
+      comment(task.repo, task.number, { ...task.record, status: 'superseded' },
+        'The default branch changed. Rerun the issue task to use the current revision.', task.comment_id);
+      return;
+    }
+    const commit = buildCommit(task, result);
+    if (!commit) {
+      if (!issueStillAdmitted(task)) return;
+      comment(task.repo, task.number, { ...task.record, status: 'complete', outcome: 'no_change' },
+        message(task, 'issue_findings', 'Implementation produced no changes to publish.', { result }), task.comment_id);
+      return;
+    }
+    if (issueBranchPulls(task).length || factoryBranchHead(task)) {
+      throw new Error('The factory branch already exists and needs publication recovery');
+    }
+    const next = 'Native pull request checks will start for this revision.';
+    const body = message(task, 'issue_pr', result.summary, { result, commit, next, extra: 'Refs #' + task.number });
+    Object.assign(task.record, { output_sha: sha(commit), status: 'publishing', publication: {
+      author: factoryPublisherLogin(appSlug),
+      base: task.default_branch,
+      title: authoredTitle(result.title || issue.title),
+      body,
+    } });
+    if (!issueStillAdmitted(task)) return;
+    save(taskFile, task);
+    comment(task.repo, task.number, task.record, 'Publishing the verified change through the factory App.', task.comment_id);
+    command('git', pushArguments(task, commit), { cwd: ROOT, env: cleanEnvironment({
+      GH_TOKEN: token, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+    }) });
+  }
+
+  const pr = publishFactoryPull(task, { token, appSlug, canOpen: () => issueStillAdmitted(task) !== null });
+  if (!pr) return;
+  comment(task.repo, task.number, { ...task.record, status: 'complete', pr: integer(pr.number) },
+    message(task, 'issue_pr', 'The factory prepared the pull request.', { commit: task.record.output_sha, pr: pr.number,
+      next: 'Follow the native checks on the PR.' }), task.comment_id);
+  output('pr', String(pr.number));
+  output('head_sha', task.record.output_sha);
+}
+
 async function publish(reviewOnly) {
   const task = json(taskFile);
   if ((task.mode === 'review') !== reviewOnly) throw new Error('Publication command does not match the prepared task');
+  const issue = task.mode === 'issue' ? issueStillAdmitted(task) : null;
+  if (task.mode === 'issue' && !issue) return;
+  if (issue && task.resume_publication) return publishIssue(task, issue);
   const resultFile = path.join(ARTIFACTS, 'result.json');
   if (!existsSync(resultFile)) {
     const reason = existsSync(path.join(ARTIFACTS, 'error.json')) ? json(path.join(ARTIFACTS, 'error.json')).message : 'Execution failed or timed out.';
@@ -472,7 +581,8 @@ async function publish(reviewOnly) {
     }
     return;
   }
-  if (['issue', 'deployment'].includes(task.mode) && gh(`repos/${task.repo}/issues/${task.number}`).state !== 'open') {
+  if (issue) return publishIssue(task, issue, result);
+  if (task.mode === 'deployment' && gh(`repos/${task.repo}/issues/${task.number}`).state !== 'open') {
     comment(task.repo, task.number, { ...task.record, status: 'complete', outcome: 'no_change' },
       message(task, 'issue_findings', 'The issue was closed during investigation.', { result, next: 'No further action.' }), task.comment_id);
     return;
@@ -496,7 +606,7 @@ async function publish(reviewOnly) {
   command('git', pushArguments(task, commit), { cwd: ROOT });
   if (task.mode === 'repair') reviewStatus({ ...task, head_sha: commit }, 'pending', 'Waiting for validation and independent review of this revision.');
   let prNumber = task.number;
-  if (['issue', 'deployment'].includes(task.mode)) {
+  if (task.mode === 'deployment') {
     const issue = gh(`repos/${task.repo}/issues/${task.number}`);
     const description = message(task, 'issue_pr', result.summary, { result, commit, next: approvalGuidance, extra: 'Refs #' + task.number });
     const pr = gh(`repos/${task.repo}/pulls`, { method: 'POST', body: {

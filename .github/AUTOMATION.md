@@ -7,7 +7,7 @@ use API billing, approve PRs, merge code, or deploy from a model session.
 
 | Workflow | Trigger | Work |
 | --- | --- | --- |
-| Issue tasks | Issue opened, or manual recovery | Investigate and implement a focused change or report findings |
+| Issue tasks | Maintainer opens an issue, a maintainer applies `factory-ready`, or manual recovery | Investigate and implement a focused change or report findings |
 | PR checks | New PR revision, including drafts | Validate that exact revision |
 | PR review and repair | Explicit handoff after Validate app finishes | Repair failures, or independently review passing changes and fix confirmed findings |
 | App release | Production-relevant master push | Validate and publish the retained build |
@@ -35,10 +35,19 @@ repository writers and the decision to approve their workflow changes.
 
 ## PR-page approval and results
 
-Publication uses the built-in GitHub token. GitHub may hold checks for a created
-or updated PR. Select **Approve workflows to run** on that PR to start CI. This
-only authorizes workflow execution. Code review and merging remain separate
-maintainer decisions. A later fix commit can require the button again.
+Issue tasks publish through the repository's GitHub App so a factory-created PR
+starts native **PR checks**. The task verifies the issue author's current
+repository role or, for other authors, the current role of the latest
+`factory-ready` label actor. It checks admission again before publishing a
+result, pushing a branch, or opening a PR. A matching publication on a
+`factory-issue-<number>` branch can resume
+without another implementation session using the recorded revision.
+
+This rollout enables issue publication and CI. Factory branches use the existing
+review check and wait on failing CI or material findings until the factory repair
+flow is ready. Other publication workflows still use the built-in GitHub token and
+may require **Approve workflows to run**. That button starts checks. The PR merge
+remains a maintainer decision.
 
 Issue and recovery PRs open without draft status. After validation, **Independent review** appears on
 the PR: pending during review or repair, success after a complete review with no
@@ -48,11 +57,8 @@ Repair commits need fresh checks and review; an old green result never covers a
 new revision. Confirmed incorrect or already resolved findings can be cleared;
 blocked or unreproduced findings remain blocking.
 
-After verifying the new status live, add Independent review beside Validate app
-in the existing master ruleset, with GitHub Actions as the source. Until that
-rollout step, GitHub only enforces the existing validation requirement. COMMENT
-reviews and repair explanations remain on the PR; automation never approves or
-merges it. No new credentials or manual control forms are needed.
+The master ruleset requires **Independent review** beside **Validate app**.
+Comment reviews and repair explanations remain on the PR.
 
 ## Authentication
 
@@ -72,6 +78,16 @@ existing persistence and cleanup steps. This includes read-only reviews. A revie
 followed by repair saves after each session. Persistence reports saved, unchanged,
 failed or not attempted. The CLI environment receives neither the PAT nor the
 publication token. Hosting credentials exist only in the publication step.
+
+### Issue publisher setup
+
+Install a private GitHub App on this repository with **Contents** and **Pull
+requests** read and write permissions. Add its client ID to the
+`FACTORY_APP_CLIENT_ID` Actions variable and its private key to the
+`FACTORY_APP_PRIVATE_KEY` Actions secret. Create the `factory-ready` issue label
+for maintainer triage. The issue workflow checks configuration before starting
+implementation and creates a repository-scoped installation token at publication.
+The App needs no workflow write permission or branch ruleset bypass.
 
 Every credential-using job shares `codex-login`, with no active cancellation and
 `queue: max`. Before restoration, migrated workflows compare the run creation time
@@ -152,8 +168,8 @@ actions instead of invented code fixes or repeated attempts.
 
 ## Runtime helpers
 
-The task runtime folder contains six modules and the structured response schema.
-There are no external prompt files, automation test files or fixtures.
+The task runtime folder contains the task modules, the structured response schema,
+and focused tests for issue admission and publication.
 
 | Helper | Purpose |
 | --- | --- |
@@ -163,6 +179,8 @@ There are no external prompt files, automation test files or fixtures.
 | state.mjs | Track duplicates, repair budgets, durable reservations and review records. |
 | lib.mjs | Supply shared GitHub, validation, filesystem and redaction utilities. |
 | validation.mjs | Classify complete changed-file metadata for documentation validation. |
+| issue-intake.mjs | Verify issue author or label admission. |
+| issue-publication.mjs | Verify the recorded branch and create or recover the App-authored PR. |
 
 The YAML chooses which task runs. Explicit preparation commands check that task's
 inputs and eligibility. Publication emits actionable review findings; a later YAML
@@ -204,8 +222,9 @@ gh workflow run deployment-investigation.yml --repo cerkiner/app --ref master \
 
 ## Verification and rollout
 
-This learning POC intentionally omits automation test suites and fixtures. They
-are not needed to execute the workflows. Runtime result validation, permission
+PR checks run the issue publication tests when the task code or relevant
+workflows change. Run them locally with
+`node --test .github/scripts/tasks/issue-*.test.mjs`. Runtime result validation, permission
 checks, authenticated state, repair budgets and publication guards remain.
 The normal application build, unit suite and browser suite remain in validation.
 PR checks and App release no longer install the model CLI.
@@ -216,9 +235,10 @@ syntax validation. No permanent automation test harness is added. Report concret
 CLI or runner limitations instead of loosening permissions. Local checks do not
 establish that a live subscription session or the complete workflow succeeds.
 
-After merge, wait for the shared login queue to drain, then open a fresh small
-issue. Verify a non-draft PR, approval when required, CI, a complete independent
-review, and the two required green results. A requested application correction
+After configuring the App and merging the workflow, wait for the shared login
+queue to drain, then open a small maintainer issue. Verify one App-authored PR,
+a native `pull_request` validation run started without workflow approval, and
+an independent review on the tested revision. A requested application correction
 can then exercise automatic publication after the maintainer merges it; a
 documentation-only issue does not deploy. Live success does not eliminate the
 untouched tutorial's queued-secret limitation.

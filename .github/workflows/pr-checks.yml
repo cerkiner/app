@@ -36,18 +36,21 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-          ref: ${{ github.event.pull_request.merge_commit_sha || inputs.expected_head_sha }}
+          ref: ${{ github.event_name == 'pull_request' && github.sha || inputs.expected_head_sha }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
           cache: npm
-      - name: Select documentation-only validation
+      - name: Select validation scope
         id: scope
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || inputs.expected_head_sha }}
         run: node .github/scripts/tasks/validation.mjs
+      - name: Test issue workflow behavior
+        if: steps.scope.outputs.issue_workflow_changed == 'true'
+        run: node --test .github/scripts/tasks/issue-*.test.mjs
       - name: Check documentation patch whitespace
         if: steps.scope.outputs.documentation_only == 'true'
         run: git diff --check HEAD^ HEAD

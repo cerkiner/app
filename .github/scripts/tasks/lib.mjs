@@ -53,11 +53,14 @@ export function command(exe, args, options = {}) {
   }
   return result.stdout || '';
 }
-export function gh(endpoint, { method = 'GET', body, paginate = false, raw = false } = {}) {
+export function gh(endpoint, { method = 'GET', body, paginate = false, raw = false, token } = {}) {
   const args = ['api', '--method', method, '-H', 'Accept: application/vnd.github+json', endpoint];
   if (paginate) args.push('--paginate', '--slurp');
   if (body !== undefined) args.push('--input', '-');
-  const text = command('gh', args, { input: body === undefined ? undefined : JSON.stringify(body) });
+  const text = command('gh', args, {
+    input: body === undefined ? undefined : JSON.stringify(body),
+    ...(token ? { env: cleanEnvironment({ GH_TOKEN: token }) } : {}),
+  });
   return raw ? text : text.trim() ? JSON.parse(text) : null;
 }
 export const pages = endpoint => gh(endpoint, { paginate: true }).flat();
