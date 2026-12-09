@@ -38,8 +38,9 @@ repository writers and the decision to approve their workflow changes.
 Issue tasks publish through the repository's GitHub App so a factory-created PR
 starts native **PR checks**. The task verifies the issue author's current
 repository role or, for other authors, the current role of the latest
-`factory-ready` label actor. Revoking admission before publication stops the
-task. A matching publication on a `factory-issue-<number>` branch can resume
+`factory-ready` label actor. It checks admission again before publishing a
+result, pushing a branch, or opening a PR. A matching publication on a
+`factory-issue-<number>` branch can resume
 without another implementation session using the recorded revision.
 
 This rollout enables issue publication and CI. Factory branches use the existing
@@ -221,7 +222,8 @@ gh workflow run deployment-investigation.yml --repo cerkiner/app --ref master \
 
 ## Verification and rollout
 
-Run the issue publication checks with
+PR checks run the issue publication tests when the task code or relevant
+workflows change. Run them locally with
 `node --test .github/scripts/tasks/issue-*.test.mjs`. Runtime result validation, permission
 checks, authenticated state, repair budgets and publication guards remain.
 The normal application build, unit suite and browser suite remain in validation.

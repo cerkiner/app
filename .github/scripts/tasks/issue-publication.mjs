@@ -39,7 +39,7 @@ export function issueBranchPulls(task, api = gh) {
   return api(`repos/${task.repo}/pulls?state=all&head=${head}&per_page=100`);
 }
 
-export function publishFactoryPull(task, { token, appSlug }, api = gh) {
+export function publishFactoryPull(task, { token, appSlug, canOpen }, api = gh) {
   if (!token || factoryPublisherLogin(appSlug) !== task.record.publication.author) {
     throw new Error('The configured factory publication App no longer matches this task');
   }
@@ -60,6 +60,7 @@ export function publishFactoryPull(task, { token, appSlug }, api = gh) {
   if (sha(currentBase.sha) !== sha(task.record.input_sha)) {
     throw new Error('The default branch changed before the PR opened. Inspect the existing factory branch before retrying.');
   }
+  if (!canOpen()) return null;
   const pr = api(`repos/${task.repo}/pulls`, {
     method: 'POST',
     token,

@@ -485,14 +485,15 @@ async function publishReview(task, result) {
   if (result.review_status === 'incomplete') throw new Error('Independent review incomplete: ' + bounded(result.unresolved[0], 1200));
   if (needsRepair) recordReviewFindings({ target: task.number, head: task.head_sha, review_id: integer(created.id) });
 }
-function publishIssue(task, result) {
+function issueStillAdmitted(task) {
   const issue = gh(`repos/${task.repo}/issues/${task.number}`);
-  if (!issueAdmitted(task.repo, issue)) {
-    const record = { ...task.record, status: 'superseded' };
-    comment(task.repo, task.number, record, 'Issue eligibility changed before publication.', task.comment_id);
-    return;
-  }
+  if (issueAdmitted(task.repo, issue)) return issue;
+  const record = { ...task.record, status: 'superseded' };
+  comment(task.repo, task.number, record, 'Issue eligibility changed before publication.', task.comment_id);
+  return null;
+}
 
+function publishIssue(task, issue, result) {
   const token = process.env.TASK_PUBLICATION_TOKEN;
   const appSlug = process.env.TASK_PUBLICATION_APP;
   if (!token) throw new Error('Factory issue publication requires the GitHub App installation token');
@@ -521,6 +522,7 @@ function publishIssue(task, result) {
       title: authoredTitle(result.title || issue.title),
       body,
     } });
+    if (!issueStillAdmitted(task)) return;
     save(taskFile, task);
     comment(task.repo, task.number, task.record, 'Publishing the verified change through the factory App.', task.comment_id);
     command('git', pushArguments(task, commit), { cwd: ROOT, env: cleanEnvironment({
@@ -528,7 +530,8 @@ function publishIssue(task, result) {
     }) });
   }
 
-  const pr = publishFactoryPull(task, { token, appSlug });
+  const pr = publishFactoryPull(task, { token, appSlug, canOpen: () => issueStillAdmitted(task) !== null });
+  if (!pr) return;
   comment(task.repo, task.number, { ...task.record, status: 'complete', pr: integer(pr.number) },
     message(task, 'issue_pr', 'The factory prepared the pull request.', { commit: task.record.output_sha, pr: pr.number,
       next: 'Follow the native checks on the PR.' }), task.comment_id);
@@ -539,7 +542,9 @@ function publishIssue(task, result) {
 async function publish(reviewOnly) {
   const task = json(taskFile);
   if ((task.mode === 'review') !== reviewOnly) throw new Error('Publication command does not match the prepared task');
-  if (task.mode === 'issue' && task.resume_publication) return publishIssue(task);
+  const issue = task.mode === 'issue' ? issueStillAdmitted(task) : null;
+  if (task.mode === 'issue' && !issue) return;
+  if (issue && task.resume_publication) return publishIssue(task, issue);
   const resultFile = path.join(ARTIFACTS, 'result.json');
   if (!existsSync(resultFile)) {
     const reason = existsSync(path.join(ARTIFACTS, 'error.json')) ? json(path.join(ARTIFACTS, 'error.json')).message : 'Execution failed or timed out.';
@@ -575,7 +580,7 @@ async function publish(reviewOnly) {
     }
     return;
   }
-  if (task.mode === 'issue') return publishIssue(task, result);
+  if (issue) return publishIssue(task, issue, result);
   if (task.mode === 'deployment' && gh(`repos/${task.repo}/issues/${task.number}`).state !== 'open') {
     comment(task.repo, task.number, { ...task.record, status: 'complete', outcome: 'no_change' },
       message(task, 'issue_findings', 'The issue was closed during investigation.', { result, next: 'No further action.' }), task.comment_id);

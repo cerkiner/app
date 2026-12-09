@@ -18,4 +18,10 @@ if (process.argv[1] === import.meta.filename) {
   if (!payload.pull_request && process.env.GITHUB_SHA !== pr.head.sha) throw new Error('Manual validation must run on the exact PR branch revision');
   const files = pages(`repos/${repo}/pulls/${number}/files?per_page=100`);
   output('documentation_only', String(documentationOnly(files, pr.changed_files)));
+  const workflowFiles = new Set(['.github/workflows/issue-tasks.yml', '.github/workflows/pr-checks.yml',
+    '.github/workflows/pr-follow-up.yml']);
+  const issueWorkflowChanged = files.length !== pr.changed_files ||
+    files.some(file => [file.filename, file.previous_filename].some(path =>
+      path?.startsWith('.github/scripts/tasks/') || workflowFiles.has(path)));
+  output('issue_workflow_changed', String(issueWorkflowChanged));
 }

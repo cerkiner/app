@@ -8,7 +8,7 @@ const base = 'master';
 const baseSha = 'c'.repeat(40);
 const outputSha = 'a'.repeat(40);
 const otherSha = 'b'.repeat(40);
-const credentials = { token: 'publication-token', appSlug: 'repository-publisher' };
+const credentials = { token: 'publication-token', appSlug: 'repository-publisher', canOpen: () => true };
 const record = {
   kind: 'issue', status: 'publishing', input_sha: baseSha, output_sha: outputSha,
   publication: { author: 'repository-publisher[bot]', base, title: 'Fix mobile menu', body: 'Refs #42' },
@@ -98,6 +98,16 @@ test('rejects a moved base before opening a new pull request', () => {
   const { api, calls } = mockPublication({ currentBase: otherSha });
   assert.throws(() => publishFactoryPull(task, credentials, api), /default branch changed/);
   assert.deepEqual(calls, [[pullList, undefined], [branchRef, undefined], [baseRef, undefined]]);
+});
+
+test('rechecks admission after reading both refs and stops before opening the pull request', () => {
+  const { api, calls } = mockPublication();
+  const canOpen = () => {
+    assert.deepEqual(calls, [[pullList, undefined], [branchRef, undefined], [baseRef, undefined]]);
+    return false;
+  };
+  assert.equal(publishFactoryPull(task, { ...credentials, canOpen }, api), null);
+  assert.equal(calls.length, 3);
 });
 
 test('rejects a pull creation response that no longer matches the recorded branch', () => {
