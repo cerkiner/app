@@ -79,19 +79,18 @@ with the secret update time, including timestamp equality. A stale queued snapsh
 redispatches the same purpose-specific workflow, at most 12 times, before reserving
 an execution attempt. This is credential recovery, not a worker or CI dispatch.
 
-**Untouched tutorial limitation:** `run-codex.yml` and the published blog are
-unchanged. GitHub captures repository secrets when a run is queued. Another
+**Queued logins.** The repository runs login maintenance daily at 09:17 UTC.
+GitHub captures repository secrets when a run is queued. Another
 workflow can refresh the shared login while the tutorial waits, leaving it with
 an older copy. A shared concurrency lock prevents simultaneous execution but does
 not update that queued copy. Sharing credentials therefore does not completely
 solve authentication for the tutorial. Start tutorial experiments only when the
 shared queue is idle. The tutorial also retains its existing queue behavior.
-No additional framework works around the untouched workflow.
 
 Do not share this login with another machine or repository. If refresh succeeds
 but write-back fails, stop queued work, fix PAT access, obtain a new dedicated
 login and reseed the raw secret. Hard cancellation or runner loss can prevent
-write-back even with always-run persistence. Weekly tutorial maintenance is an
+write-back even with always-run persistence. Daily tutorial maintenance is an
 opportunity to refresh, not a guarantee of permanent validity.
 
 ## Native execution
@@ -221,7 +220,7 @@ issue. Verify a non-draft PR, approval when required, CI, a complete independent
 review, and the two required green results. A requested application correction
 can then exercise automatic publication after the maintainer merges it; a
 documentation-only issue does not deploy. Live success does not eliminate the
-untouched tutorial's queued-secret limitation.
+tutorial's queued-secret limitation.
 
 Only `CODEX_AUTH_JSON_B64` and `GH_PAT` become obsolete after live verification.
 Keep both replacement authentication secrets and every hosting secret.

@@ -8,7 +8,7 @@ on:
         required: false
         type: string
   schedule:
-    - cron: '17 9 * * 1' # Monday, 09:17 UTC; no prompt means maintenance.
+    - cron: '17 9 * * *' # Daily at 09:17 UTC for login maintenance.
 
 permissions:
   contents: write
