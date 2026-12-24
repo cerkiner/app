@@ -91,7 +91,7 @@ No additional framework works around the untouched workflow.
 Do not share this login with another machine or repository. If refresh succeeds
 but write-back fails, stop queued work, fix PAT access, obtain a new dedicated
 login and reseed the raw secret. Hard cancellation or runner loss can prevent
-write-back even with always-run persistence. Weekly tutorial maintenance is an
+write-back even with always-run persistence. Daily tutorial maintenance is an
 opportunity to refresh, not a guarantee of permanent validity.
 
 ## Native execution
